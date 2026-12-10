@@ -29,6 +29,14 @@ enum CLITool {
             loginItemTest()
             return true
         }
+        if args.contains("--login-item-enable") {
+            setLoginItem(true)
+            return true
+        }
+        if args.contains("--login-item-disable") {
+            setLoginItem(false)
+            return true
+        }
         if let index = args.firstIndex(of: "--set-limit"), index + 1 < args.count {
             applyLimit(args[index + 1])
             return true
@@ -65,6 +73,24 @@ enum CLITool {
                 "bundle": Bundle.main.bundlePath
             ])
             exit(0)
+        }
+    }
+
+    /// 設定登入項目（供安裝 / 自動化使用；需從 /Applications 的 App bundle 執行）。
+    private static func setLoginItem(_ enabled: Bool) {
+        MainActor.assumeIsolated {
+            let service = LoginItemService()
+            let before = service.state
+            let error = service.setEnabled(enabled)
+            let after = service.state
+            printJSON([
+                "before": before.description,
+                "requested": enabled,
+                "error": error ?? NSNull(),
+                "after": after.description,
+                "launch_at_login": after.isEnabled
+            ])
+            exit(after.isEnabled == enabled ? 0 : 1)
         }
     }
 

@@ -52,8 +52,9 @@ scripts/build-app.sh 會自動把 icon 放進 App bundle。
     .build/release/Ampera --self-check      # SQLite + 排程 + 每週充滿邏輯自我檢查（不碰系統設定）
     .build/release/Ampera --export-demo DIR # 用預覽資料輸出 CSV / JSON / PDF 範例
     .build/release/Ampera --render-preview DIR   # 離屏渲染各頁 PNG（開發用）
-    .build/release/Ampera --login-item-status    # 登入項目狀態
-    .build/release/Ampera --login-item-test      # 註冊 / 取消註冊登入項目（測試後還原）
+
+> 登入項目指令必須從 App bundle 內執行，系統才會指向正確的 App：
+> `/Applications/Ampera.app/Contents/MacOS/Ampera --login-item-status`（或 --login-item-enable / --login-item-disable / --login-item-test）
 
 > 注意：--set-limit / --temporarily-disable 會直接寫入 macOS 原生充電上限，請在了解影響後使用。
 

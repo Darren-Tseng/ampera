@@ -54,6 +54,7 @@
 - 匯出：`--export-demo` 產生 4 個檔案；summary.json 含 calibration_plan（mode / weekday / time / duration / last_triggered_at）；PDF 可開啟。
 - 介面：`--render-preview` 輸出 18 張 light/dark PNG；已檢查設定頁（每週校準充滿卡片）與保護頁（校正助手 + 下次充滿）版面。
 - 登入項目：`--login-item-test`（從 build/Ampera.app 執行）註冊成功 → 已啟用，取消註冊成功 → 未啟用；測試後保持未啟用。
+- 安裝：已 ditto 到 /Applications/Ampera.app，codesign 驗證通過；從 App bundle 執行 --login-item-enable → 狀態「已啟用」，App 已從 /Applications 啟動。
 - DMG：`build/Ampera-0.4.0.dmg`（約 1.5 MB）可掛載，內容含 Ampera.app 與 Applications 捷徑。
 - 現況：使用者上限 80%；撰寫時系統校正中（effective_limit = 100、limit_overridden = true），App 已顯示警告並記錄，未嘗試繞過系統校正。
 
@@ -66,7 +67,7 @@
 
 ## 下一步（使用回饋）
 
-1. 安裝到 /Applications，開啟登入時啟動，實際使用 1–2 天。
+1. 已安裝到 /Applications 並開啟登入時啟動；實際使用 1–2 天收集回饋。
 2. 收集排程、每週校準充滿與介面回饋；必要時調整預設時間 / 視窗長度。
 3. 可選：歷史資料保留策略、PowerLog 匯入、報告更多圖表、選單列顯示下次充滿。
 
