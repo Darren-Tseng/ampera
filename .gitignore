@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# 產物
+*.app
+*.dSYM
+*.zip
+
+# 機密
+*.p12
+*.mobileprovision
+.env
+
+# build caches
+.tmp/
+.build/
+build/
