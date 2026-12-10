@@ -305,3 +305,11 @@
   - App Icon 以程式繪製並打包；修正側邊欄圖示。
   - E2E 驗證：排程自動切換（80→85→還原 80）、出發前充滿到期自動恢復（100→80）、匯出格式與 PDF 版面。
 - 下一步：M4 打磨（登入自動啟動、onboarding、DMG）與實際使用回饋。
+- **M4 已完成（2026-12-10，0.4.0 Build 4）**：
+  - 登入時自動啟動（SMAppService.mainApp）、設定頁（啟動 / 通知 / 自動化 / 每週校準充滿 / 安全 / 關於）、首次啟動 Onboarding。
+  - 每週校準充滿：固定星期與時間，關閉 / 僅提醒 / 自動充滿三種模式；自動模式沿用出發前充滿機制，未接電源只提醒，6 小時寬限、不重複觸發。
+  - 電池校正偵測：新增有效上限（currentChargeLimit）讀取；系統覆寫上限時顯示警告、寫入事件與通知，校正結束後記錄恢復。
+  - 電池校正助手：距上次充滿天數、下次每週充滿、一鍵安排充滿。
+  - DMG 打包（scripts/make-dmg.sh）；匯出 JSON 加入 calibration_plan；PDF 頁尾版本更新。
+  - 驗收：release 建置成功；--self-check 的 sqlite / schedule / calibration 全部 passed；preview 18 張 light/dark 版面檢查；DMG 可掛載；登入項目註冊 / 取消測試後還原。
+- 下一步：安裝到 /Applications 實際使用，收集排程與每週充滿回饋。

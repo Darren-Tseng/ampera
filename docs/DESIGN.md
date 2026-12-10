@@ -1,6 +1,6 @@
-# 設計說明：Liquid Glass 與 M2 充電控制
+# 設計說明：Liquid Glass、充電控制與 M4 打磨
 
-> 2026-12-10 · 對應 macOS 27.2.1（Xcode 27.2 / SDK 27.2）
+> 2026-12-10 · 對應 macOS 27.2.1（Xcode 27.2 / SDK 27.2）· 版本 0.4.0
 
 ## 1. 設計原則
 
@@ -88,7 +88,11 @@
 | `Views/DashboardView.swift` | 總覽 / 健康 / 充電 / 關於 |
 | `Views/ScheduleView.swift` | 排程規則列表與編輯器 |
 | `Views/HistoryView.swift` | 趨勢圖、事件時間軸、匯出 |
-| `Views/AmperaComponents.swift` | 圓環、資料卡、狀態膠囊等 |
+| `Views/AmperaComponents.swift` | 圓環、資料卡、狀態膠囊、校正警告橫幅 |
+| `Views/SettingsView.swift` | 啟動 / 通知 / 自動化 / 每週校準充滿 / 安全 / 關於 |
+| `Views/OnboardingView.swift` | 首次啟動導覽（初始上限、登入時啟動） |
+| `Services/LoginItemService.swift` | SMAppService 登入項目封裝與狀態對應 |
+| `scripts/make-dmg.sh` | 建置 + DMG 打包 |
 
 ## 6. M3：自動化、歷史與匯出
 
@@ -96,7 +100,9 @@
 
 - 電池：總覽 / 健康 / 充電 / 歷史
 - 保護：充電保護 / 排程
-- 關於
+- 設定、關於
+
+第一次啟動另顯示 Onboarding（初始上限 + 登入時啟動），完成後不再自動出現，可由設定頁重新顯示。
 
 新頁面沿用同一套玻璃語言：頁首主面板用玻璃，資料卡、規則列、匯出區用材質卡。
 
@@ -136,7 +142,40 @@
 - scripts/make-icon.sh 產生 iconset 並用 iconutil 打包成 Resources/AppIcon.icns。
 - build-app.sh 複製 icns 進 bundle，Info.plist 設定 CFBundleIconFile。
 
-## 7. 已知限制
+## 7. M4：系統整合、每週校準充滿與 DMG
+
+### 設定頁與 Onboarding
+
+- 設定頁沿用「頁首玻璃 + 材質卡片」：卡片依序為啟動、通知、自動化、每週校準充滿、安全、關於與資料。
+- 登入時啟動以 SMAppService.mainApp 實作；畫面顯示系統回報狀態，requiresApproval 時提供開啟系統設定的按鈕。
+- Onboarding 為第一次啟動的 sheet：選擇初始上限（80–100）與是否登入時啟動；選擇結果走同一套 ChargingController 與 LoginItemService，不另寫控制邏輯。
+- 設定頁的「一鍵解除所有控制」會把上限設回 100%、停用排程、取消出發前充滿與每週自動充滿，但保留 App 與歷史資料。
+
+### 每週校準充滿
+
+macOS 電池校正（battery gauging）的時機由 powerd 依 DOD0 / QMax / 上次充滿等資料自行決定，第三方 App **沒有** API 可以指定或關閉。App 能做的只有「提前滿足條件」：
+
+1. 使用者在設定頁選模式（關閉 / 僅提醒 / 自動充滿）、星期、時間、充滿視窗長度（1–4 小時）。
+2. App 每 30 秒檢查一次；到排定時間且 6 小時內（寬限）就處理一次，處理後把排定時間記在 lastTriggeredAt，同一週不重複。
+3. **僅提醒**：發通知與頁內提示，不改上限。
+4. **自動充滿**：接上電源時沿用「出發前充滿」機制（上限 100%，到期或充滿後恢復原上限）；未接電源時只提醒，不把上限長時間掛在 100%。
+5. 校正進行中若系統把有效上限提高到 100%，保護頁 / 總覽 / 選單列會顯示警告；想立刻停止充電只能拔電源。
+
+> 這是「降低突然被校正的機率」，不是「控制 macOS 何時校正」；App 不會嘗試繞過系統的校正政策。
+
+### 校正偵測
+
+- MCL 讀取新增 currentChargeLimit（有效上限）：設定上限 80、有效上限 100 代表系統正在覆寫。
+- App 只在狀態「變化」時記錄 system_override / system_override_ended，啟動時的初次觀察不重複寫事件。
+- 事件時間軸標題為「系統校正 / 校正結束」；保護頁顯示「電池校正助手」。
+
+### DMG
+
+- scripts/make-dmg.sh：先呼叫 build-app.sh，再把 App 與 /Applications 捷徑放進 staging，用 hdiutil 產生 UDZO DMG。
+- 產物：build/Ampera-0.4.0.dmg（約 1.5 MB）。
+- 安裝後建議把 App 放進 /Applications，登入項目才能穩定註冊。
+
+## 8. 已知限制
 
 - 離屏預覽無法合成 Liquid Glass（會顯示材質版），玻璃效果需實際開啟 App 檢視。
 - 玻璃與系統著色行為由 OS 控制；不同 macOS 版本可能有細節差異。
@@ -145,3 +184,6 @@
 - 排程與出發前充滿由 App 端邏輯執行：App 未執行時不會切換上限；重新開啟後會補做評估。
 - 出發前充滿期間若 App 結束，系統會維持解除上限狀態，下次開啟才恢復。
 - 離屏 PDF 報告不含圖表（避免離屏渲染問題），以文字與表格呈現摘要。
+- 每週校準充滿只在 App 執行時檢查；App 未執行（也未登入啟動）不會觸發。錯過超過 6 小時不補做。
+- 「自動充滿」需要接上電源；未接電源時只會提醒，避免上限長時間停在 100%。
+- macOS 電池校正無法指定或關閉；App 僅偵測、提示與提前安排，不保證校正不會發生。

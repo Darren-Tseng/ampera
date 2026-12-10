@@ -88,6 +88,7 @@ enum BatteryReader {
             mclEnabled: mclEnabled,
             mclEnabledState: mclEnabledState,
             mclSupportsTemporaryDisable: mclStatus?.supportsTemporaryDisable ?? false,
+            effectiveChargeLimit: mclStatus?.effectiveLimit,
             availableLimits: limits
         )
     }
@@ -130,6 +131,8 @@ enum MCLReader {
             temporarilyDisabled: state.enabled_state == 3,
             supportsTemporaryDisable: state.supports_temporary_disable,
             limit: state.current_limit > 0 ? Int(state.current_limit) : nil,
+            effectiveLimit: state.supports_effective_limit && state.effective_limit > 0
+                ? Int(state.effective_limit) : nil,
             availableLimits: limits
         )
     }

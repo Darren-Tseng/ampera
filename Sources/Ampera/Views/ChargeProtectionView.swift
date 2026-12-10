@@ -27,12 +27,18 @@ struct ChargeProtectionView: View {
                         unsupportedBanner
                     }
                     hero(snapshot)
+                    if snapshot.isChargeLimitOverridden,
+                       let effective = snapshot.effectiveChargeLimit,
+                       let configured = snapshot.chargeLimit {
+                        ChargeOverrideBanner(configuredLimit: configured, effectiveLimit: effective)
+                    }
                     if let message = model.controlMessage {
                         messageBanner(message)
                     }
                     limitPanel(snapshot)
                     actionRow(snapshot)
                     topUpCard(snapshot)
+                    calibrationCard(snapshot)
                     historyCard
                     safetyCard(snapshot)
                 } else {
@@ -334,6 +340,62 @@ struct ChargeProtectionView: View {
         .amperaCard(cornerRadius: 20)
     }
 
+    private func calibrationCard(_ snapshot: BatterySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("電池校正助手", systemImage: "battery.100.bolt")
+                .font(.headline)
+            Text("macOS 會定期做電池校正（battery gauging），期間會暫時忽略充電上限、直接充到 100%。校正時間由系統決定，App 無法指定；但你可以主動在方便時充滿，降低它在不方便時突然發生的機率。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Text(model.daysSinceFullCharge.map { "距上次充滿：\($0) 天" } ?? "距上次充滿：尚無紀錄")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("安排充滿…") {
+                    showTopUpSheet = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canStartTopUp || model.isApplyingLimit)
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "calendar.badge.clock")
+                    .foregroundStyle(.secondary)
+                if model.calibrationPlan.isEnabled {
+                    Text("每週校準充滿：\(model.calibrationPlan.summary)")
+                        .font(.caption)
+                    if let next = model.calibrationNextDate {
+                        Text("· 下次 \(Self.calibrationFormatter.string(from: next))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("尚未安排每週充滿，可在設定中開啟。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                SettingsLink {
+                    Text("設定")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if snapshot.isChargeLimitOverridden {
+                Text("目前校正進行中：若想立刻停止充電，請拔掉電源；完成後上限會自動恢復。")
+                    .font(.caption2)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .amperaCard(cornerRadius: 20)
+    }
+
     private func countdownText(_ deadline: Date) -> String {
         let seconds = Int(max(0, deadline.timeIntervalSinceNow))
         let hours = seconds / 3600
@@ -347,6 +409,13 @@ struct ChargeProtectionView: View {
     private static let deadlineFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
+        return formatter
+    }()
+
+    private static let calibrationFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd（EEE）HH:mm"
+        formatter.locale = Locale(identifier: "zh_TW")
         return formatter
     }()
 
@@ -466,6 +535,10 @@ struct ChargeProtectionView: View {
         case "top_up_expired": return "充滿結束，恢復 \(event.toLimit.map { "\($0)%" } ?? "")"
         case "power_connected": return "接上電源"
         case "power_disconnected": return "拔除電源"
+        case "system_override": return "macOS 電池校正（有效上限 \(event.toLimit.map { "\($0)%" } ?? "")）"
+        case "system_override_ended": return "電池校正結束"
+        case "calibration_reminder": return "每週充滿提醒"
+        case "calibration_auto": return "每週自動充滿"
         default: return event.kindTitle
         }
     }
@@ -551,7 +624,7 @@ struct TopUpSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label("出發前充滿", systemImage: "airplane.departure")
+                Label("安排充滿（至 100%）", systemImage: "battery.100.bolt")
                     .font(.title3.weight(.semibold))
                 Spacer()
                 Button {
@@ -562,7 +635,7 @@ struct TopUpSheet: View {
                 .buttonStyle(.borderless)
             }
 
-            Text("Ampera 會先把上限解除，讓充電可達 100%；到目標時間或電池充滿後，自動恢復原本的 \(previousLimit)%。")
+            Text("Ampera 會先把上限解除，讓充電可達 100%；到目標時間或電池充滿後，自動恢復原本的 \(previousLimit)%。可用於出發前充滿，也可在方便的時間讓 macOS 完成電池校正。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

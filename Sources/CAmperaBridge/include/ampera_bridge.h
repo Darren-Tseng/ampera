@@ -19,6 +19,9 @@ typedef struct {
     /* 0 = 停用, 1 = 啟用, 3 = 暫時解除（實測值）。 */
     uint64_t enabled_state;
     bool supports_temporary_disable;
+    /* 系統目前「實際生效」的充電上限；可能因電池校正而大於使用者設定。 */
+    uint64_t effective_limit;
+    bool supports_effective_limit;
 } ampera_mcl_state;
 
 typedef struct {

@@ -8,8 +8,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var events: [ChargeEvent] = []
     @Published private(set) var dailyStats: [DailyBatteryStat] = []
     @Published private(set) var dataSampleCount = 0
+    @Published private(set) var lastFullChargeAt: Date?
     @Published private(set) var schedule: ChargeSchedule
     @Published private(set) var topUp: TopUpSession?
+    @Published private(set) var calibrationPlan: CalibrationPlan
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var isApplyingLimit = false
     @Published private(set) var controlMessage: String?
@@ -25,6 +27,10 @@ final class AppModel: ObservableObject {
     }
 
     let notifications = NotificationService()
+    let loginItem: LoginItemService
+    @Published var showOnboarding: Bool
+    @Published private(set) var launchAtLogin: Bool
+    @Published private(set) var loginItemState: LoginItemService.State
     private let controller = ChargingController()
     private lazy var store = HistoryStore()
     private var timer: Timer?
@@ -32,18 +38,30 @@ final class AppModel: ObservableObject {
     private var messageTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private static let lastProtectionLimitKey = "lastProtectionLimit"
+    private static let onboardingKey = "hasCompletedOnboarding"
+    private static let lastFullChargeKey = "lastFullChargeAt"
 
     private var lastManualLimitChangeAt: Date?
     private var lastScheduleStateKey: String?
     private var previousExternalConnected: Bool?
+    private var previousChargeOverride: Bool?
     private var isEvaluatingAutomation = false
 
     init() {
         let defaults = UserDefaults.standard
+        let service = LoginItemService()
+        loginItem = service
         lastProtectionLimit = (defaults.object(forKey: Self.lastProtectionLimitKey) as? Int) ?? 80
         notificationsEnabled = (defaults.object(forKey: NotificationService.enabledDefaultsKey) as? Bool) ?? true
+        showOnboarding = !defaults.bool(forKey: Self.onboardingKey)
+        launchAtLogin = service.isEnabled
+        loginItemState = service.state
+        if let fullCharge = defaults.object(forKey: Self.lastFullChargeKey) as? Double {
+            lastFullChargeAt = Date(timeIntervalSince1970: fullCharge)
+        }
         schedule = ChargeSchedule.load()
         topUp = TopUpSession.load()
+        calibrationPlan = CalibrationPlan.load()
         events = store.recentChargeEvents()
         dailyStats = store.dailyStats(since: Date().addingTimeInterval(-30 * 86_400))
         dataSampleCount = store.sampleCount(since: Date().addingTimeInterval(-30 * 86_400))
@@ -58,11 +76,18 @@ final class AppModel: ObservableObject {
          previewEvents: [ChargeEvent] = [],
          previewDailyStats: [DailyBatteryStat] = [],
          previewSchedule: ChargeSchedule = ChargeSchedule(),
-         previewTopUp: TopUpSession? = nil) {
+         previewTopUp: TopUpSession? = nil,
+         previewCalibrationPlan: CalibrationPlan = CalibrationPlan()) {
+        loginItem = LoginItemService()
         lastProtectionLimit = 80
         notificationsEnabled = false
+        showOnboarding = false
+        launchAtLogin = false
+        loginItemState = .unknown
+        lastFullChargeAt = nil
         schedule = previewSchedule
         topUp = previewTopUp
+        calibrationPlan = previewCalibrationPlan
         snapshot = previewSnapshot
         history = previewHistory
         events = previewEvents
@@ -90,6 +115,15 @@ final class AppModel: ObservableObject {
 
     var activeScheduleRule: ScheduleRule? {
         ScheduleEngine.activeRule(for: Date(), schedule: schedule)
+    }
+
+    var daysSinceFullCharge: Int? {
+        guard let lastFullChargeAt else { return nil }
+        return Calendar.current.dateComponents([.day], from: lastFullChargeAt, to: Date()).day
+    }
+
+    var calibrationNextDate: Date? {
+        calibrationPlan.nextOccurrence(after: Date())
     }
 
     @discardableResult
@@ -139,6 +173,25 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 排程
+
+    // MARK: - 每週校準充滿
+
+    func setCalibrationMode(_ mode: CalibrationPlan.Mode) {
+        updateCalibrationPlan { plan in
+            if plan.mode == .off && mode != .off {
+                // 從下一次排定時間開始，避免剛開啟就補做本週已過的時段。
+                plan.lastTriggeredAt = Date()
+            }
+            plan.mode = mode
+        }
+    }
+
+    func updateCalibrationPlan(_ transform: (inout CalibrationPlan) -> Void) {
+        var updated = calibrationPlan
+        transform(&updated)
+        calibrationPlan = updated
+        updated.save()
+    }
 
     func updateSchedule(_ newSchedule: ChargeSchedule) {
         schedule = newSchedule
@@ -190,6 +243,66 @@ final class AppModel: ObservableObject {
         finish(outcome)
     }
 
+    // MARK: - 登入項目 / 導覽
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        if let error = loginItem.setEnabled(enabled) {
+            loginItemState = loginItem.state
+            launchAtLogin = loginItem.isEnabled
+            showMessage("登入時啟動設定失敗：\(error)", isError: true)
+            return
+        }
+        loginItemState = loginItem.state
+        launchAtLogin = loginItem.isEnabled
+        showMessage(enabled ? "已設定登入時自動啟動。" : "已取消登入時自動啟動。", isError: false)
+    }
+
+    func openLoginItemSettings() {
+        loginItem.openSystemSettings()
+    }
+
+    func finishOnboarding() {
+        showOnboarding = false
+        UserDefaults.standard.set(true, forKey: Self.onboardingKey)
+    }
+
+    func showOnboardingAgain() {
+        showOnboarding = true
+    }
+
+    func applyOnboardingChoices(limit: Int?, enableLaunchAtLogin: Bool) async {
+        if enableLaunchAtLogin && !launchAtLogin {
+            setLaunchAtLogin(true)
+        }
+        if let limit, (snapshot?.chargeLimit ?? 100) != limit {
+            await applyLimit(limit)
+        }
+        finishOnboarding()
+    }
+
+    // MARK: - 一鍵解除
+
+    @discardableResult
+    func releaseAllControls() async -> ChargeControlOutcome? {
+        if topUp != nil {
+            topUp = nil
+            TopUpSession.clear()
+        }
+        if schedule.enabled {
+            var updated = schedule
+            updated.enabled = false
+            updateSchedule(updated)
+        }
+        if calibrationPlan.mode == .automatic {
+            setCalibrationMode(.off)
+        }
+        let outcome = await applyLimit(100, kind: .restoreDefault)
+        if outcome?.success == true {
+            showMessage("已解除所有充電控制：上限 100%、排程停用、出發前充滿與每週自動充滿已取消。", isError: false)
+        }
+        return outcome
+    }
+
     // MARK: - 匯出
 
     func makeExportDataset(days: Int) -> ExportDataset {
@@ -201,7 +314,8 @@ final class AppModel: ObservableObject {
                              events: store.recentChargeEvents(limit: 200),
                              samples: store.samples(since: since, limit: 500_000),
                              schedule: schedule,
-                             topUp: topUp)
+                             topUp: topUp,
+                             calibration: calibrationPlan)
     }
 
     // MARK: - 旁路狀態
@@ -235,6 +349,7 @@ final class AppModel: ObservableObject {
     private func tick() {
         tickCount += 1
         refresh()
+        recordChargeOverrideIfNeeded()
         recordPowerTransitionIfNeeded()
 
         if tickCount % 10 == 0 {
@@ -257,12 +372,62 @@ final class AppModel: ObservableObject {
             lastProtectionLimit = limit
             defaults.set(limit, forKey: Self.lastProtectionLimitKey)
         }
+        recordFullChargeIfNeeded(next)
+    }
+
+    private func recordFullChargeIfNeeded(_ snapshot: BatterySnapshot?) {
+        guard let snapshot, snapshot.percentage >= 100 else { return }
+        let now = Date()
+        if let last = lastFullChargeAt, now.timeIntervalSince(last) < 3_600 { return }
+        lastFullChargeAt = now
+        defaults.set(now.timeIntervalSince1970, forKey: Self.lastFullChargeKey)
     }
 
     private func refreshHistorySummary() {
         let since = Date().addingTimeInterval(-30 * 86_400)
         dailyStats = store.dailyStats(since: since)
         dataSampleCount = store.sampleCount(since: since)
+    }
+
+    private func recordChargeOverrideIfNeeded() {
+        guard let snapshot else { return }
+        let overridden = snapshot.isChargeLimitOverridden
+        if previousChargeOverride == nil {
+            // 啟動時只記錄狀態，不重複寫事件 / 通知；後續的變化才記錄。
+            previousChargeOverride = overridden
+            return
+        }
+        guard previousChargeOverride != overridden else { return }
+        previousChargeOverride = overridden
+        if overridden {
+            logSystemOverride(snapshot)
+        } else {
+            logSystemOverrideEnded(snapshot)
+        }
+    }
+
+    private func logSystemOverride(_ snapshot: BatterySnapshot) {
+        let configured = snapshot.chargeLimit ?? 0
+        let effective = snapshot.effectiveChargeLimit ?? 100
+        store.insertChargeEvent(kind: "system_override",
+                                fromLimit: configured,
+                                toLimit: effective,
+                                success: true,
+                                message: "macOS 電池校正中，暫時忽略 \(configured)% 上限（有效上限 \(effective)%）。")
+        events = store.recentChargeEvents()
+        notifications.notify(title: "Ampera｜macOS 電池校正中",
+                             body: "系統暫時忽略 \(configured)% 上限，完成校正後會恢復；若要立刻停止充電，請拔掉電源。")
+    }
+
+    private func logSystemOverrideEnded(_ snapshot: BatterySnapshot) {
+        let limitText = snapshot.chargeLimit.map { "\($0)%" } ?? "—"
+        store.insertChargeEvent(kind: "system_override_ended",
+                                fromLimit: nil,
+                                toLimit: snapshot.chargeLimit,
+                                success: true,
+                                message: "macOS 電池校正結束，充電上限恢復為 \(limitText)。")
+        events = store.recentChargeEvents()
+        notifications.notify(title: "Ampera｜電池校正結束", body: "充電上限已恢復為 \(limitText)。")
     }
 
     private func recordPowerTransitionIfNeeded() {
@@ -298,7 +463,11 @@ final class AppModel: ObservableObject {
         // 出發前充滿進行中時，不讓排程把上限改回去。
         if topUp != nil { return }
 
-        // 2) 排程切換
+        // 2) 每週校準充滿（提醒或自動）
+        await evaluateCalibrationPlan()
+        if topUp != nil { return }
+
+        // 3) 排程切換
         guard schedule.enabled, let snapshot, snapshot.mclSupported else { return }
         let now = Date()
         let key = ScheduleEngine.stateKey(for: now, schedule: schedule)
@@ -321,6 +490,81 @@ final class AppModel: ObservableObject {
         let outcome = await controller.applyLimit(desired, kind: .schedule)
         lastScheduleStateKey = key
         finish(outcome)
+    }
+
+    /// macOS 校正時機不可控；這裡只在使用者設定的時間主動安排一次充滿（或提醒）。
+    private func evaluateCalibrationPlan() async {
+        let plan = calibrationPlan
+        guard plan.isEnabled, topUp == nil, let snapshot else { return }
+        let now = Date()
+        guard let occurrence = plan.dueOccurrence(now: now) else { return }
+
+        // 先標記已處理，避免 30 秒後重複觸發。
+        var updated = calibrationPlan
+        updated.lastTriggeredAt = occurrence
+        calibrationPlan = updated
+        updated.save()
+
+        switch plan.mode {
+        case .off:
+            return
+        case .remind:
+            let message = "已到每週充滿時間（\(plan.timeText)）。建議在方便時安排一次充滿，降低 macOS 校正突然發生的機率。"
+            store.insertChargeEvent(kind: "calibration_reminder",
+                                    fromLimit: snapshot.chargeLimit,
+                                    toLimit: nil,
+                                    success: true,
+                                    message: message)
+            events = store.recentChargeEvents()
+            notifications.notify(title: "Ampera｜本週電池充滿提醒",
+                                 body: "已到每週充滿時間；可在「充電保護」頁按「安排充滿」。")
+            showMessage(message, isError: false)
+        case .automatic:
+            guard snapshot.mclSupported else {
+                let message = "已到每週充滿時間；此系統不支援原生上限，請手動充到 100% 以滿足校正條件。"
+                store.insertChargeEvent(kind: "calibration_reminder",
+                                        fromLimit: snapshot.chargeLimit,
+                                        toLimit: nil,
+                                        success: true,
+                                        message: message)
+                events = store.recentChargeEvents()
+                notifications.notify(title: "Ampera｜本週電池充滿提醒", body: message)
+                return
+            }
+            guard snapshot.externalConnected else {
+                let message = "已到每週充滿時間，但目前未接電源，改為提醒；接上電源後可手動安排充滿。"
+                store.insertChargeEvent(kind: "calibration_reminder",
+                                        fromLimit: snapshot.chargeLimit,
+                                        toLimit: nil,
+                                        success: true,
+                                        message: message)
+                events = store.recentChargeEvents()
+                notifications.notify(title: "Ampera｜本週電池充滿提醒",
+                                     body: "目前未接電源；接上電源後可在「充電保護」頁安排充滿。")
+                return
+            }
+            guard let previousLimit = snapshot.chargeLimit, previousLimit < 100 else {
+                let message = "已到每週充滿時間，但目前沒有限制中的上限，略過本次安排。"
+                store.insertChargeEvent(kind: "calibration_reminder",
+                                        fromLimit: snapshot.chargeLimit,
+                                        toLimit: nil,
+                                        success: true,
+                                        message: message)
+                events = store.recentChargeEvents()
+                return
+            }
+            let deadline = now.addingTimeInterval(Double(plan.durationMinutes) * 60)
+            await startTopUp(deadline: deadline)
+            if topUp != nil {
+                let message = "每週校準充滿開始：上限暫時解除至 100%，\(Self.timeFormatter.string(from: deadline)) 前或充滿後恢復 \(previousLimit)%。"
+                store.insertChargeEvent(kind: "calibration_auto",
+                                        fromLimit: previousLimit,
+                                        toLimit: 100,
+                                        success: true,
+                                        message: message)
+                events = store.recentChargeEvents()
+            }
+        }
     }
 
     private func finish(_ outcome: ChargeControlOutcome) {

@@ -120,6 +120,7 @@ bool ampera_smc_read(ampera_smc_readings *out) {
 - (unsigned long long)isSmartChargingCurrentlyEnabled:(NSError **)err;
 - (BOOL)setMCLLimit:(unsigned char)limit error:(NSError **)err;
 - (BOOL)temporarilyDisableMCL:(NSError **)err;
+- (unsigned long long)currentChargeLimit:(NSError **)err;
 @end
 
 #pragma mark - MCL write helpers
@@ -224,6 +225,11 @@ bool ampera_mcl_read(ampera_mcl_state *out) {
     out->enabled_state = [client isMCLCurrentlyEnabled:&err];
     out->mcl_enabled = (out->enabled_state != 0);
     out->supports_temporary_disable = [client respondsToSelector:@selector(temporarilyDisableMCL:)] ? true : false;
+    out->supports_effective_limit = [client respondsToSelector:@selector(currentChargeLimit:)] ? true : false;
+    if (out->supports_effective_limit) {
+        err = nil;
+        out->effective_limit = [client currentChargeLimit:&err];
+    }
     err = nil;
     out->smart_charging_enabled = ([client isSmartChargingCurrentlyEnabled:&err] != 0);
     return true;

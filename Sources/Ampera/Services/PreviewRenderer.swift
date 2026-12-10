@@ -25,23 +25,30 @@ enum PreviewRenderer {
         let previewTopUp = TopUpSession(deadline: Date().addingTimeInterval(7_200),
                                         previousLimit: 80,
                                         startedAt: Date())
+        let previewCalibration = CalibrationPlan(mode: .automatic,
+                                                 weekday: 1,
+                                                 minutes: 21 * 60,
+                                                 durationMinutes: 180)
         let model = AppModel(previewSnapshot: BatterySnapshot.preview,
                              previewHistory: HistoryPoint.preview,
                              previewEvents: ChargeEvent.preview,
                              previewDailyStats: DailyBatteryStat.previewWeek,
                              previewSchedule: previewSchedule,
-                             previewTopUp: previewTopUp)
+                             previewTopUp: previewTopUp,
+                             previewCalibrationPlan: previewCalibration)
         let glass = SystemGlassAppearance()
         glass.forceOpaquePreview = true
 
         let pages: [(String, AnyView, CGSize)] = [
             ("overview", AnyView(OverviewView(selection: .constant("overview"))), CGSize(width: 1024, height: 820)),
-            ("protection", AnyView(ChargeProtectionView()), CGSize(width: 1024, height: 1280)),
+            ("protection", AnyView(ChargeProtectionView()), CGSize(width: 1024, height: 1340)),
             ("schedule", AnyView(ScheduleView()), CGSize(width: 1024, height: 900)),
             ("history", AnyView(HistoryView()), CGSize(width: 1024, height: 1400)),
             ("health", AnyView(HealthView()), CGSize(width: 1024, height: 620)),
             ("charging", AnyView(ChargingView()), CGSize(width: 1024, height: 700)),
-            ("about", AnyView(AboutView()), CGSize(width: 1024, height: 900))
+            ("about", AnyView(AboutView()), CGSize(width: 1024, height: 900)),
+            ("settings", AnyView(SettingsView()), CGSize(width: 800, height: 1460)),
+            ("onboarding", AnyView(OnboardingView()), CGSize(width: 600, height: 620))
         ]
 
         for dark in [false, true] {
@@ -133,6 +140,7 @@ extension BatterySnapshot {
                         mclEnabled: true,
                         mclEnabledState: 1,
                         mclSupportsTemporaryDisable: true,
+                        effectiveChargeLimit: 80,
                         availableLimits: [80, 85, 90, 95, 100])
     }
 }

@@ -19,6 +19,7 @@ struct DashboardView: View {
             .toolbar { toolbarContent }
         }
         .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 900, minHeight: 620)
     }
 
     private var sidebar: some View {
@@ -34,6 +35,7 @@ struct DashboardView: View {
                 Label("排程", systemImage: "calendar.badge.clock").tag("schedule")
             }
             Section {
+                Label("設定", systemImage: "gearshape").tag("settings")
                 Label("關於", systemImage: "info.circle").tag("about")
             }
         }
@@ -78,6 +80,8 @@ struct DashboardView: View {
             ScheduleView()
         case "about":
             AboutView()
+        case "settings":
+            SettingsView()
         default:
             OverviewView(selection: $selection)
         }
@@ -121,6 +125,12 @@ struct OverviewView: View {
                 if let snapshot = model.snapshot {
                     HeroPanel(snapshot: snapshot) {
                         selection = "protection"
+                    }
+
+                    if snapshot.isChargeLimitOverridden,
+                       let effective = snapshot.effectiveChargeLimit,
+                       let configured = snapshot.chargeLimit {
+                        ChargeOverrideBanner(configuredLimit: configured, effectiveLimit: effective)
                     }
 
                     AmperaSectionHeader(title: "即時資料", subtitle: "IOKit · SMC · PowerUI")
@@ -541,8 +551,8 @@ struct AboutView: View {
                 header
 
                 aboutCard(title: "這個版本", systemImage: "sparkles") {
-                    InfoRow(label: "版本", value: "0.3.0（M3：排程 / 出發前充滿 / 歷史 / 匯出）")
-                    InfoRow(label: "狀態", value: "自動化與歷史趨勢已啟用")
+                    InfoRow(label: "版本", value: "0.4.0（M4：登入啟動 / Onboarding / 每週校準充滿 / DMG）")
+                    InfoRow(label: "狀態", value: "自動化、歷史趨勢與每週充滿已啟用")
                     InfoRow(label: "建置", value: "SwiftPM · 原生 SwiftUI")
                 }
 
@@ -554,6 +564,7 @@ struct AboutView: View {
                 aboutCard(title: "自動化", systemImage: "gearshape") {
                     Text("排程：依星期與時間自動切換上限；手動調整後 10 分鐘內不覆寫。")
                     Text("出發前充滿：暫時解除上限，到期或充滿後自動恢復原本的保護上限。")
+                    Text("每週校準充滿：在設定的時間提醒或自動充滿一次，降低 macOS 電池校正突然忽略上限的機率。")
                     Text("所有自動變更都會回讀驗證、寫入本機事件紀錄，並可選擇通知。")
                 }
 

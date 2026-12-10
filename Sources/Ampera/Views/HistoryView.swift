@@ -273,6 +273,8 @@ struct HistoryView: View {
         case "restore_100": return ("battery.100", .green)
         case "reapply_limit": return ("arrow.uturn.backward.circle", .blue)
         case "set_limit": return ("slider.horizontal.3", .blue)
+        case "system_override": return ("exclamationmark.triangle.fill", .orange)
+        case "system_override_ended": return ("checkmark.shield", .green)
         default: return ("circle.fill", .secondary)
         }
     }

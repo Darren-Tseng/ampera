@@ -12,6 +12,7 @@ struct ExportDataset {
     let samples: [HistoryPoint]
     let schedule: ChargeSchedule
     let topUp: TopUpSession?
+    let calibration: CalibrationPlan
 }
 
 enum ExportService {
@@ -135,6 +136,15 @@ enum ExportService {
                 "started_at": formatter.string(from: topUp.startedAt)
             ] as [String: Any]
         }
+
+        root["calibration_plan"] = [
+            "enabled": data.calibration.isEnabled,
+            "mode": data.calibration.mode.rawValue,
+            "weekday": data.calibration.weekday,
+            "time": data.calibration.timeText,
+            "duration_minutes": data.calibration.durationMinutes,
+            "last_triggered_at": data.calibration.lastTriggeredAt.map { formatter.string(from: $0) } ?? NSNull()
+        ] as [String: Any]
 
         return (try? JSONSerialization.data(withJSONObject: root,
                                             options: [.prettyPrinted, .sortedKeys])) ?? Data()
@@ -319,7 +329,7 @@ struct ReportDocument: View {
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
             Spacer()
-            Text("M3")
+            Text("Ampera 0.4.0")
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
         }

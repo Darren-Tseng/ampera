@@ -45,6 +45,10 @@ struct ChargeEvent: Identifiable, Sendable {
         case "top_up_expired": return "充滿結束"
         case "power_connected": return "接上電源"
         case "power_disconnected": return "拔除電源"
+        case "system_override": return "系統校正"
+        case "system_override_ended": return "校正結束"
+        case "calibration_reminder": return "每週充滿提醒"
+        case "calibration_auto": return "每週自動充滿"
         default: return kind
         }
     }

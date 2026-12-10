@@ -26,9 +26,17 @@ struct BatterySnapshot {
     /// 原生回報的 MCL 狀態：0 = 停用、1 = 啟用、3 = 暫時解除。
     let mclEnabledState: UInt64
     let mclSupportsTemporaryDisable: Bool
+    /// 系統目前實際生效的上限（可能因電池校準而大於設定值）。
+    let effectiveChargeLimit: Int?
     let availableLimits: [Int]
 
     var mclTemporarilyDisabled: Bool { mclEnabledState == 3 }
+
+    /// macOS 電池校正（battery gauging）會暫時忽略使用者上限，這裡用來提示。
+    var isChargeLimitOverridden: Bool {
+        guard let chargeLimit, let effectiveChargeLimit else { return false }
+        return effectiveChargeLimit > chargeLimit
+    }
 
     /// 目前上限是否真的在限制充電（100% 等於沒有限制）。
     var isLimitActive: Bool {
@@ -67,5 +75,6 @@ struct MCLStatus: Sendable {
     let temporarilyDisabled: Bool
     let supportsTemporaryDisable: Bool
     let limit: Int?
+    let effectiveLimit: Int?
     let availableLimits: [Int]
 }

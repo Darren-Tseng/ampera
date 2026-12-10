@@ -21,6 +21,14 @@ enum CLITool {
             selfCheck()
             return true
         }
+        if args.contains("--login-item-status") {
+            printLoginItemStatus()
+            return true
+        }
+        if args.contains("--login-item-test") {
+            loginItemTest()
+            return true
+        }
         if let index = args.firstIndex(of: "--set-limit"), index + 1 < args.count {
             applyLimit(args[index + 1])
             return true
@@ -46,6 +54,40 @@ enum CLITool {
         return false
     }
 
+    // MARK: - Login item
+
+    private static func printLoginItemStatus() {
+        MainActor.assumeIsolated {
+            let service = LoginItemService()
+            printJSON([
+                "launch_at_login": service.state.isEnabled,
+                "status": service.state.description,
+                "bundle": Bundle.main.bundlePath
+            ])
+            exit(0)
+        }
+    }
+
+    /// 測試註冊 / 取消註冊（會立即還原；若系統拒絕會回報原因）。
+    private static func loginItemTest() {
+        MainActor.assumeIsolated {
+            let service = LoginItemService()
+            let before = service.state
+            let registerError = service.setEnabled(true)
+            let afterRegister = service.state
+            let unregisterError = service.setEnabled(false)
+            let afterUnregister = service.state
+            printJSON([
+                "before": before.description,
+                "register_error": registerError ?? NSNull(),
+                "after_register": afterRegister.description,
+                "unregister_error": unregisterError ?? NSNull(),
+                "after_unregister": afterUnregister.description
+            ])
+            exit(0)
+        }
+    }
+
     // MARK: - Export demo
 
     /// 用預覽資料輸出 CSV / JSON / PDF，驗證匯出格式（不讀取系統資料）。
@@ -62,7 +104,13 @@ enum CLITool {
                                         schedule: ChargeSchedule(enabled: true,
                                                                  fallbackLimit: 100,
                                                                  rules: [ScheduleRule()]),
-                                        topUp: nil)
+                                        topUp: TopUpSession(deadline: Date().addingTimeInterval(7_200),
+                                                            previousLimit: 80,
+                                                            startedAt: Date()),
+                                        calibration: CalibrationPlan(mode: .automatic,
+                                                                     weekday: 1,
+                                                                     minutes: 21 * 60,
+                                                                     durationMinutes: 180))
             try? Data(ExportService.makeSamplesCSV(dataset).utf8)
                 .write(to: url.appendingPathComponent("samples.csv"))
             try? Data(ExportService.makeEventsCSV(dataset).utf8)
@@ -98,16 +146,18 @@ enum CLITool {
             && event?.message == "self-check"
 
         let schedulePassed = scheduleEngineCheck()
+        let calibrationPassed = calibrationPlanCheck()
 
         printJSON([
             "sqlite_check": sqlitePassed ? "passed" : "failed",
             "schedule_check": schedulePassed ? "passed" : "failed",
+            "calibration_check": calibrationPassed ? "passed" : "failed",
             "event_count": events.count,
             "event_kind": event?.kind ?? NSNull(),
             "event_from": event?.fromLimit ?? NSNull(),
             "event_to": event?.toLimit ?? NSNull()
         ])
-        exit(sqlitePassed && schedulePassed ? 0 : 1)
+        exit(sqlitePassed && schedulePassed && calibrationPassed ? 0 : 1)
     }
 
     /// 排程引擎的純邏輯檢查（固定日期，不受執行時間影響）。
@@ -151,6 +201,54 @@ enum CLITool {
             && ScheduleEngine.desiredLimit(for: thursday10, schedule: disabled, calendar: calendar) == nil
     }
 
+    /// 每週校準充滿的純邏輯檢查（固定日期、Asia/Taipei）。
+    private static func calibrationPlanCheck() -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        guard let timeZone = TimeZone(identifier: "Asia/Taipei") else { return false }
+        calendar.timeZone = timeZone
+
+        var plan = CalibrationPlan(mode: .automatic,
+                                   weekday: 1, // 週日
+                                   minutes: 21 * 60,
+                                   durationMinutes: 180)
+
+        func date(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int = 0) -> Date? {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day,
+                                               hour: hour, minute: minute))
+        }
+
+        // 2026-12-13 是週日。
+        guard let sundayMorning = date(12, 13, 20),
+              let sundayDue = date(12, 13, 21, 30),
+              let sundayLate = date(12, 13, 23, 30),
+              let mondayEarly = date(12, 14, 4),
+              let nextWeekProbe = date(12, 20, 10),
+              let nextSunday = date(12, 20, 21) else { return false }
+
+        let next = plan.nextOccurrence(after: sundayMorning, calendar: calendar)
+        let nextMatches = next == date(12, 13, 21)
+
+        // 21:30 已到時間、尚未處理 → 應觸發；標記後不再重複。
+        let dueBefore = plan.dueOccurrence(now: sundayDue, calendar: calendar) != nil
+        plan.lastTriggeredAt = date(12, 13, 21)
+        let dueAfter = plan.dueOccurrence(now: sundayDue, calendar: calendar) == nil
+
+        // 23:30 仍在 6 小時寬限內；隔天 04:00 已超過寬限，不補做。
+        var untouched = plan
+        untouched.lastTriggeredAt = nil
+        let withinGrace = untouched.dueOccurrence(now: sundayLate, calendar: calendar) != nil
+        let beyondGrace = untouched.dueOccurrence(now: mondayEarly, calendar: calendar) == nil
+        let nextWeek = plan.nextOccurrence(after: nextWeekProbe, calendar: calendar) == nextSunday
+
+        // 關閉模式不應觸發。
+        var offPlan = plan
+        offPlan.mode = .off
+        let offSilent = offPlan.dueOccurrence(now: sundayDue, calendar: calendar) == nil
+
+        return nextMatches && dueBefore && dueAfter && withinGrace && beyondGrace
+            && nextWeek && offSilent
+    }
+
     // MARK: - MCL commands
 
     private static func printMCLStatus() {
@@ -165,6 +263,13 @@ enum CLITool {
             "temporarily_disabled": status.temporarilyDisabled,
             "supports_temporary_disable": status.supportsTemporaryDisable,
             "limit": status.limit ?? NSNull(),
+            "effective_limit": status.effectiveLimit ?? NSNull(),
+            "limit_overridden": {
+                if let limit = status.limit, let effective = status.effectiveLimit {
+                    return effective > limit
+                }
+                return false
+            }(),
             "available_limits": status.availableLimits
         ])
         exit(0)
@@ -261,6 +366,8 @@ enum DumpTool {
             "adapter_current_ma": snapshot.adapterAmperageMilliamps ?? NSNull(),
             "system_load_mw": snapshot.systemLoadMilliwatts ?? NSNull(),
             "charge_limit": snapshot.chargeLimit ?? NSNull(),
+            "effective_charge_limit": snapshot.effectiveChargeLimit ?? NSNull(),
+            "charge_limit_overridden": snapshot.isChargeLimitOverridden,
             "mcl_supported": snapshot.mclSupported,
             "mcl_enabled": snapshot.mclEnabled,
             "mcl_enabled_state": snapshot.mclEnabledState,

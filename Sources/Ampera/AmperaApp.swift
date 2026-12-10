@@ -18,8 +18,20 @@ struct AmperaApp: App {
             DashboardView()
                 .environmentObject(model)
                 .environmentObject(glass)
+                .sheet(isPresented: $model.showOnboarding) {
+                    OnboardingView()
+                        .environmentObject(model)
+                        .environmentObject(glass)
+                }
         }
         .defaultSize(width: 1000, height: 680)
+
+        Settings {
+            SettingsView()
+                .environmentObject(model)
+                .environmentObject(glass)
+                .frame(minWidth: 680, minHeight: 620)
+        }
 
         MenuBarExtra {
             MenuBarPanel()
@@ -53,6 +65,9 @@ struct MenuBarPanel: View {
             Text("電池溫度 " + (snapshot.temperatureCelsius.map { String(format: "%.1f°C", $0) } ?? "—"))
             Text("功率 " + String(format: "%.1f W", snapshot.powerWatts))
             Text("充電上限 " + snapshot.limitSummary)
+            if snapshot.isChargeLimitOverridden, let effective = snapshot.effectiveChargeLimit {
+                Text("⚠️ macOS 電池校正中（有效上限 \(effective)%）")
+            }
             Divider()
             chargeLimitMenu(snapshot)
             topUpMenu()

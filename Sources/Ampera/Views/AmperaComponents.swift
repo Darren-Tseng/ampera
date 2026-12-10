@@ -145,6 +145,38 @@ struct InfoRow: View {
     }
 }
 
+/// macOS 電池校正（battery gauging）會暫時忽略充電上限，需要明確提示使用者。
+struct ChargeOverrideBanner: View {
+    let configuredLimit: Int
+    let effectiveLimit: Int
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color.orange)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("macOS 電池校正中，暫時忽略 \(configuredLimit)% 上限")
+                    .font(.callout.weight(.medium))
+                Text("系統目前的有效上限是 \(effectiveLimit)%。這是 macOS powerd 的定期電池校準（battery gauging），完成後會自動恢復；若想立刻停止充電，請拔掉電源。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(14)
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.30), lineWidth: 1)
+        }
+    }
+}
+
 enum BatteryGlyph {
     static func symbol(for percentage: Int, charging: Bool) -> String {
         if charging { return "battery.100.bolt" }
