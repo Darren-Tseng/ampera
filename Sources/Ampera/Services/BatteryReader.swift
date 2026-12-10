@@ -56,21 +56,12 @@ enum BatteryReader {
             temperature = raw / 10.0 - 273.15
         }
 
-        var mcl = ampera_mcl_state()
-        var limits: [Int] = []
-        var chargeLimit: Int?
-        var mclSupported = false
-        var mclEnabled = false
-        if ampera_mcl_read(&mcl) {
-            mclSupported = mcl.supported
-            mclEnabled = mcl.mcl_enabled
-            if mcl.supported {
-                if mcl.current_limit > 0 { chargeLimit = Int(mcl.current_limit) }
-                var raw = [Int32](repeating: 0, count: 8)
-                ampera_mcl_limits(&mcl, &raw, 8)
-                limits = raw.prefix(Int(mcl.limit_count)).map { Int($0) }
-            }
-        }
+        let mclStatus = MCLReader.read()
+        let limits = mclStatus?.availableLimits ?? []
+        let chargeLimit = mclStatus?.limit
+        let mclSupported = mclStatus?.supported ?? false
+        let mclEnabled = mclStatus?.enabled ?? false
+        let mclEnabledState = mclStatus?.enabledState ?? 0
 
         return BatterySnapshot(
             timestamp: Date(),
@@ -95,6 +86,8 @@ enum BatteryReader {
             chargeLimit: chargeLimit,
             mclSupported: mclSupported,
             mclEnabled: mclEnabled,
+            mclEnabledState: mclEnabledState,
+            mclSupportsTemporaryDisable: mclStatus?.supportsTemporaryDisable ?? false,
             availableLimits: limits
         )
     }
@@ -116,5 +109,28 @@ enum BatteryReader {
         let cfDictionary = properties.takeRetainedValue()
         let nsDictionary = cfDictionary as NSDictionary
         return nsDictionary as? [String: Any]
+    }
+}
+
+/// 只讀 MCL 的輕量查詢：寫入驗證與選單列刷新都可安全地在背景執行。
+enum MCLReader {
+    static func read() -> MCLStatus? {
+        var state = ampera_mcl_state()
+        guard ampera_mcl_read(&state) else { return nil }
+        var limits: [Int] = []
+        if state.limit_count > 0 {
+            var raw = [Int32](repeating: 0, count: 8)
+            ampera_mcl_limits(&state, &raw, 8)
+            limits = raw.prefix(Int(state.limit_count)).map { Int($0) }
+        }
+        return MCLStatus(
+            supported: state.supported,
+            enabled: state.mcl_enabled,
+            enabledState: state.enabled_state,
+            temporarilyDisabled: state.enabled_state == 3,
+            supportsTemporaryDisable: state.supports_temporary_disable,
+            limit: state.current_limit > 0 ? Int(state.current_limit) : nil,
+            availableLimits: limits
+        )
     }
 }

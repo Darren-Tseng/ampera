@@ -3,6 +3,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <IOKit/IOKitLib.h>
+#include <stdio.h>
 #include <string.h>
 
 #pragma mark - SMC (IOKit AppleSMC)
@@ -117,7 +118,79 @@ bool ampera_smc_read(ampera_smc_readings *out) {
 - (NSArray *)availableChargeLimitsWithError:(NSError **)err;
 - (unsigned long long)isMCLCurrentlyEnabled:(NSError **)err;
 - (unsigned long long)isSmartChargingCurrentlyEnabled:(NSError **)err;
+- (BOOL)setMCLLimit:(unsigned char)limit error:(NSError **)err;
+- (BOOL)temporarilyDisableMCL:(NSError **)err;
 @end
+
+#pragma mark - MCL write helpers
+
+static void ampera_mcl_write_error(char *error_out, size_t error_len, NSString *message) {
+    if (!error_out || error_len == 0) return;
+    const char *utf8 = message.length > 0 ? [message UTF8String] : "unknown error";
+    snprintf(error_out, error_len, "%s", utf8 ?: "unknown error");
+}
+
+/// 每次寫入都重新建立 client：實測安全，且避免跨執行緒共用 XPC 連線。
+static bool ampera_mcl_perform(NSString *operation, char *error_out, size_t error_len,
+                               BOOL (^block)(id client, NSError **error)) {
+    void *handle = dlopen("/System/Library/PrivateFrameworks/PowerUI.framework/PowerUI", RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        ampera_mcl_write_error(error_out, error_len, @"無法載入 PowerUI 私有框架");
+        return false;
+    }
+    Class cls = objc_getClass("PowerUISmartChargeClient");
+    if (!cls) {
+        ampera_mcl_write_error(error_out, error_len, @"找不到 PowerUISmartChargeClient");
+        return false;
+    }
+    id client = [[cls alloc] initWithClientName:@"com.cengyoulun.ampera"];
+    if (!client) {
+        ampera_mcl_write_error(error_out, error_len, @"無法建立 PowerUI 用戶端");
+        return false;
+    }
+    NSError *error = nil;
+    BOOL ok = block(client, &error);
+    if (!ok) {
+        NSString *detail = error
+            ? [NSString stringWithFormat:@"%@ (%@ %ld)", [error localizedDescription] ?: @"未提供原因", [error domain], (long)[error code]]
+            : @"系統未回報原因";
+        ampera_mcl_write_error(error_out, error_len, [NSString stringWithFormat:@"%@失敗：%@", operation, detail]);
+        return false;
+    }
+    return true;
+}
+
+bool ampera_mcl_set_limit(int limit, char *error_out, size_t error_len) {
+    if (limit < 0 || limit > 100) {
+        ampera_mcl_write_error(error_out, error_len, @"充電上限必須介於 0 與 100 之間");
+        return false;
+    }
+    return ampera_mcl_perform(@"設定充電上限", error_out, error_len, ^BOOL(id client, NSError **error) {
+        if (![client respondsToSelector:@selector(setMCLLimit:error:)]) {
+            if (error) {
+                *error = [NSError errorWithDomain:@"com.cengyoulun.ampera.mcl"
+                                             code:1
+                                         userInfo:@{NSLocalizedDescriptionKey: @"此 macOS 版本不支援設定充電上限"}];
+            }
+            return NO;
+        }
+        return [client setMCLLimit:(unsigned char)limit error:error];
+    });
+}
+
+bool ampera_mcl_temporarily_disable(char *error_out, size_t error_len) {
+    return ampera_mcl_perform(@"暫時解除充電上限", error_out, error_len, ^BOOL(id client, NSError **error) {
+        if (![client respondsToSelector:@selector(temporarilyDisableMCL:)]) {
+            if (error) {
+                *error = [NSError errorWithDomain:@"com.cengyoulun.ampera.mcl"
+                                             code:2
+                                         userInfo:@{NSLocalizedDescriptionKey: @"此 macOS 版本不支援暫時解除充電上限"}];
+            }
+            return NO;
+        }
+        return [client temporarilyDisableMCL:error];
+    });
+}
 
 bool ampera_mcl_read(ampera_mcl_state *out) {
     memset(out, 0, sizeof *out);
@@ -148,7 +221,9 @@ bool ampera_mcl_read(ampera_mcl_state *out) {
     out->limit_count = n;
 
     err = nil;
-    out->mcl_enabled = ([client isMCLCurrentlyEnabled:&err] != 0);
+    out->enabled_state = [client isMCLCurrentlyEnabled:&err];
+    out->mcl_enabled = (out->enabled_state != 0);
+    out->supports_temporary_disable = [client respondsToSelector:@selector(temporarilyDisableMCL:)] ? true : false;
     err = nil;
     out->smart_charging_enabled = ([client isSmartChargingCurrentlyEnabled:&err] != 0);
     return true;

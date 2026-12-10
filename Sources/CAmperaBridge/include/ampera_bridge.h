@@ -2,6 +2,7 @@
 #define AMPERA_BRIDGE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,6 +16,9 @@ typedef struct {
     int current_limit;
     int limits[8];
     int limit_count;
+    /* 0 = 停用, 1 = 啟用, 3 = 暫時解除（實測值）。 */
+    uint64_t enabled_state;
+    bool supports_temporary_disable;
 } ampera_mcl_state;
 
 typedef struct {
@@ -30,6 +34,10 @@ typedef struct {
 bool ampera_mcl_read(ampera_mcl_state *out);
 void ampera_mcl_limits(const ampera_mcl_state *state, int *out, int capacity);
 bool ampera_smc_read(ampera_smc_readings *out);
+
+/* 寫入。成功回傳 true；失敗回傳 false 並把 UTF-8 錯誤訊息寫入 error_out。 */
+bool ampera_mcl_set_limit(int limit, char *error_out, size_t error_len);
+bool ampera_mcl_temporarily_disable(char *error_out, size_t error_len);
 
 #ifdef __cplusplus
 }
