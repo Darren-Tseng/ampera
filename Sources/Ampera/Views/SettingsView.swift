@@ -8,11 +8,11 @@ struct SettingsView: View {
     @State private var showReleaseConfirm = false
 
     private var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.2"
     }
 
     private var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
     }
 
     private var dataURL: URL {
@@ -43,7 +43,7 @@ struct SettingsView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("會把上限設回 100%、停用排程、取消出發前充滿與每週自動充滿。App 本身與歷史資料不會被刪除。")
+            Text("會把上限設回 100%、停用排程、取消出發前充滿、定時充滿與每週自動充滿。App 本身與歷史資料不會被刪除。")
         }
     }
 
@@ -271,7 +271,7 @@ struct SettingsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("解除所有充電控制")
-                    Text("上限 100%、排程停用、取消出發前充滿")
+                    Text("上限 100%、排程停用、取消出發前充滿與定時充滿")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

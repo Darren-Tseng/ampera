@@ -21,6 +21,10 @@ enum CLITool {
             selfCheck()
             return true
         }
+        if args.contains("--charge-estimate") {
+            printChargeEstimate()
+            return true
+        }
         if args.contains("--login-item-status") {
             printLoginItemStatus()
             return true
@@ -133,6 +137,8 @@ enum CLITool {
                                         topUp: TopUpSession(deadline: Date().addingTimeInterval(7_200),
                                                             previousLimit: 80,
                                                             startedAt: Date()),
+                                        timedCharge: nil,
+                                        chargeEstimate: .fallback,
                                         calibration: CalibrationPlan(mode: .automatic,
                                                                      weekday: 1,
                                                                      minutes: 21 * 60,
@@ -173,17 +179,78 @@ enum CLITool {
 
         let schedulePassed = scheduleEngineCheck()
         let calibrationPassed = calibrationPlanCheck()
+        let chargeLearningPassed = chargeLearningCheck()
+        let timedChargePassed = timedChargeCheck()
+        let overrideDetectionPassed = overrideDetectionCheck()
 
         printJSON([
             "sqlite_check": sqlitePassed ? "passed" : "failed",
             "schedule_check": schedulePassed ? "passed" : "failed",
             "calibration_check": calibrationPassed ? "passed" : "failed",
+            "charge_learning_check": chargeLearningPassed ? "passed" : "failed",
+            "timed_charge_check": timedChargePassed ? "passed" : "failed",
+            "override_detection_check": overrideDetectionPassed ? "passed" : "failed",
             "event_count": events.count,
             "event_kind": event?.kind ?? NSNull(),
             "event_from": event?.fromLimit ?? NSNull(),
             "event_to": event?.toLimit ?? NSNull()
         ])
-        exit(sqlitePassed && schedulePassed && calibrationPassed ? 0 : 1)
+        exit(sqlitePassed && schedulePassed && calibrationPassed && chargeLearningPassed && timedChargePassed && overrideDetectionPassed ? 0 : 1)
+    }
+
+    /// 系統上限暫停／校正偵測（欄位型 + 行為型）的純邏輯檢查。
+    private static func overrideDetectionCheck() -> Bool {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var detector = ChargeOverrideDetector()
+
+        func snap(_ percentage: Int,
+                  charging: Bool = true,
+                  external: Bool = true,
+                  power: Double = 12,
+                  limit: Int? = 80,
+                  effective: Int? = 80,
+                  state: UInt64 = 1) -> BatterySnapshot {
+            BatterySnapshot(timestamp: t0, percentage: percentage, isCharging: charging,
+                            externalConnected: external, fullyCharged: false,
+                            voltageMillivolts: 12_000, amperageMilliamps: 0, powerWatts: power,
+                            temperatureCelsius: 30, cycleCount: 100, designCapacity: 5_000,
+                            maxCapacity: 4_500, currentCapacity: 3_000, healthPercent: 90,
+                            timeRemainingMinutes: nil, adapterWatts: 35,
+                            adapterVoltageMillivolts: 20_000, adapterAmperageMilliamps: 1_500,
+                            systemLoadMilliwatts: 7_000, chargeLimit: limit, mclSupported: true,
+                            mclEnabled: true, mclEnabledState: state,
+                            mclSupportsTemporaryDisable: true, effectiveChargeLimit: effective,
+                            availableLimits: [80, 85, 90, 95, 100])
+        }
+
+        // 1) PowerUI 欄位型覆寫（有效上限 > 設定上限）立即判定。
+        guard detector.evaluate(snapshot: snap(85, effective: 100), now: t0) == .active else { return false }
+        // 2) 使用者自己「暫時解除上限」不算系統校正。
+        guard detector.evaluate(snapshot: snap(85, effective: 100, state: 3), now: t0) == .inactive else { return false }
+        // 3) 行為型覆寫：電量高於上限且仍在充電，需持續 60 秒才判定。
+        guard detector.evaluate(snapshot: snap(81), now: t0) == .pending else { return false }
+        guard detector.evaluate(snapshot: snap(81), now: t0.addingTimeInterval(59)) == .pending else { return false }
+        guard detector.evaluate(snapshot: snap(81), now: t0.addingTimeInterval(60)) == .active else { return false }
+        // 4) 停止充電（拔電或放電）後結束判定。
+        guard detector.evaluate(snapshot: snap(81, charging: false, external: false, power: -7),
+                                now: t0.addingTimeInterval(61)) == .inactive else { return false }
+        // 5) 電量等於上限或在限內不觸發。
+        guard detector.evaluate(snapshot: snap(80, power: 20), now: t0.addingTimeInterval(70)) == .inactive else { return false }
+        guard detector.evaluate(snapshot: snap(79), now: t0.addingTimeInterval(71)) == .inactive else { return false }
+        // 6) 100% 接電但不再充電（功率 <= 0.5W）不算覆寫。
+        guard detector.evaluate(snapshot: snap(100, charging: false, external: true, power: 0),
+                                now: t0.addingTimeInterval(72)) == .inactive else { return false }
+        // 7) 100% 接電仍有微量充電（trickle）持續 60 秒 → 系統上限被暫停。
+        guard detector.evaluate(snapshot: snap(100, charging: false, external: true, power: 2.4),
+                                now: t0.addingTimeInterval(80)) == .pending else { return false }
+        guard detector.evaluate(snapshot: snap(100, charging: false, external: true, power: 2.4),
+                                now: t0.addingTimeInterval(140)) == .active else { return false }
+        // 8) 使用者把上限設為 100% 或暫時解除 → 不觸發。
+        guard detector.evaluate(snapshot: snap(100, power: 2.4, limit: 100, effective: 100),
+                                now: t0.addingTimeInterval(200)) == .inactive else { return false }
+        guard detector.evaluate(snapshot: snap(100, charging: false, power: 2.4, state: 3),
+                                now: t0.addingTimeInterval(201)) == .inactive else { return false }
+        return true
     }
 
     /// 排程引擎的純邏輯檢查（固定日期，不受執行時間影響）。
@@ -275,6 +342,290 @@ enum CLITool {
             && nextWeek && offSilent
     }
 
+    // MARK: - Charge estimate / timed charge checks
+
+    /// 用預設歷史資料庫輸出學到的兩段充電時間（唯讀，不更動系統設定）。
+    private static func printChargeEstimate() {
+        let now = Date()
+        let lookbackDays = ChargeTimeLearner.lookbackDays
+        let since = now.addingTimeInterval(-Double(lookbackDays) * 86_400)
+        let store = HistoryStore()
+        // 與 HistoryStore.chargeTimeEstimate 相同的查詢與樣本上限。
+        let sourceSamples = store.samples(since: since, limit: 1_000_000).count
+        let estimate = store.chargeTimeEstimate(lookbackDays: lookbackDays, now: now)
+        printJSON([
+            "below80_minutes_per_percent": rounded(estimate.below80MinutesPerPercent, places: 2),
+            "below80_samples": estimate.below80SampleCount,
+            "from80to100_minutes": rounded(estimate.minutes80To100, places: 2),
+            "from80to100_samples": estimate.from80To100SampleCount,
+            "lookback_days": lookbackDays,
+            "source_samples": sourceSamples,
+            "uses_fallback_below80": !estimate.hasBelow80Data,
+            "uses_fallback_80to100": !estimate.has80To100Data
+        ])
+        exit(0)
+    }
+
+    /// 以十進位四捨五入成 NSDecimalNumber，避免 JSONSerialization 把 66.99 印成 66.989999999999995。
+    private static func rounded(_ value: Double, places: Int) -> NSDecimalNumber {
+        var input = Decimal(value)
+        var result = Decimal()
+        NSDecimalRound(&result, &input, places, .plain)
+        return NSDecimalNumber(decimal: result)
+    }
+
+    /// 充電時間學習的純邏輯檢查（合成樣本，不依賴真實 DB）。
+    private static func chargeLearningCheck() -> Bool {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+        func point(_ offset: TimeInterval, _ percentage: Int, _ power: Double) -> HistoryPoint {
+            HistoryPoint(timestamp: base.addingTimeInterval(offset),
+                         percentage: percentage,
+                         temperature: nil,
+                         powerWatts: power)
+        }
+
+        // 1) 60% → 80% 花 30 分鐘（1.5 分/%、span 20）、power 20W、每 30 秒一筆；
+        //    80% 停 10 分鐘 power 0；再由 80% → 100% 花 60 分鐘。
+        var samples: [HistoryPoint] = []
+        for step in 0...60 {
+            let t = Double(step * 30)
+            samples.append(point(t, Int(floor(60 + 20 * t / 1_800)), 20))
+        }
+        for step in 1...20 {
+            samples.append(point(1_800 + Double(step * 30), 80, 0))
+        }
+        let secondStart: TimeInterval = 2_430
+        for step in 0...120 {
+            let t = Double(step * 30)
+            samples.append(point(secondStart + t, Int(floor(80 + 20 * t / 3_600)), 20))
+        }
+
+        let learned = ChargeTimeLearner.learn(samples: samples)
+        let mainPassed = abs(learned.below80MinutesPerPercent - 1.5) <= 0.01
+            && learned.below80SampleCount == 1
+            && abs(learned.minutes80To100 - 60) <= 0.2
+            && learned.from80To100SampleCount == 1
+            && learned.hasBelow80Data
+            && learned.has80To100Data
+
+        // 2) 空樣本 → fallback（1.5 分/%、70 分、count 0）。
+        let empty = ChargeTimeLearner.learn(samples: [])
+        let emptyPassed = empty == .fallback
+            && abs(empty.below80MinutesPerPercent - 1.5) <= 0.0001
+            && abs(empty.minutes80To100 - 70) <= 0.0001
+            && empty.below80SampleCount == 0
+            && empty.from80To100SampleCount == 0
+            && !empty.hasBelow80Data
+            && !empty.has80To100Data
+
+        // 3) 太短的 episode（78% → 80% 只花 2 分鐘，span < 3）不採用 → fallback。
+        var shortSamples: [HistoryPoint] = []
+        for step in 0...4 {
+            shortSamples.append(point(Double(step * 30), step == 4 ? 80 : 78, 20))
+        }
+        let short = ChargeTimeLearner.learn(samples: shortSamples)
+        let shortPassed = short.below80SampleCount == 0
+            && short.from80To100SampleCount == 0
+            && abs(short.below80MinutesPerPercent - 1.5) <= 0.0001
+            && abs(short.minutes80To100 - 70) <= 0.0001
+
+        // 4) 短暫掉功率（60 秒 power 0、電量不變）必須被橋接，不中斷 episode：
+        //    60→70 花 10 分鐘、70 停 60 秒、70→80 花 10 分鐘 → 21.5 分鐘 / span 20 = 1.075 分/%。
+        var bridgedSamples: [HistoryPoint] = []
+        for step in 0...20 {
+            let t = Double(step * 30)
+            bridgedSamples.append(point(t, Int(floor(60 + 10 * t / 600)), 20))
+        }
+        bridgedSamples.append(point(630, 70, 0))
+        bridgedSamples.append(point(660, 70, 0))
+        for step in 0...20 {
+            let t = Double(step * 30)
+            bridgedSamples.append(point(690 + t, Int(floor(70 + 10 * t / 600)), 20))
+        }
+        let bridged = ChargeTimeLearner.learn(samples: bridgedSamples)
+        let bridgePassed = bridged.below80SampleCount == 1
+            && abs(bridged.below80MinutesPerPercent - 1.075) <= 0.01
+
+        // 5) 估計時間輔助函式。
+        let helperPassed = abs(learned.minutesTo80(from: 60) - 30) <= 0.001
+            && abs(learned.minutesTo80(from: 80)) <= 0.001
+            && abs(learned.minutesTo80(from: 95)) <= 0.001
+            && abs(learned.minutes80To100(from: 60) - 60) <= 0.001
+            && abs(learned.minutes80To100(from: 70) - 60) <= 0.001
+            && abs(learned.minutes80To100(from: 90) - 30) <= 0.001
+            && abs(learned.minutes80To100(from: 100)) <= 0.001
+            && abs(learned.minutesToFull(from: 60) - 90) <= 0.001
+            && abs(learned.minutesToFull(from: 90) - 30) <= 0.001
+
+        return mainPassed && emptyPassed && shortPassed && bridgePassed && helperPassed
+    }
+
+    /// 定時充滿規劃的純邏輯檢查（固定 Asia/Taipei 日期與 estimate 1.5 分/%、80→100 60 分）。
+    private static func timedChargeCheck() -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        guard let timeZone = TimeZone(identifier: "Asia/Taipei") else { return false }
+        calendar.timeZone = timeZone
+
+        func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date? {
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: day,
+                                               hour: hour, minute: minute, second: 0))
+        }
+        func same(_ lhs: Date, _ rhs: Date) -> Bool {
+            abs(lhs.timeIntervalSince(rhs)) < 0.5
+        }
+        func approx(_ lhs: Double, _ rhs: Double) -> Bool {
+            abs(lhs - rhs) < 0.001
+        }
+
+        let estimate = ChargeTimeEstimate(below80MinutesPerPercent: 1.5,
+                                          below80SampleCount: 1,
+                                          minutes80To100: 60,
+                                          from80To100SampleCount: 1)
+
+        guard let target = date(16, 13),
+              let ten = date(16, 10),
+              let eleven = date(16, 11),
+              let elevenTwentyFive = date(16, 11, 25),
+              let elevenThirty = date(16, 11, 30),
+              let elevenFiftyFive = date(16, 11, 55),
+              let twelve = date(16, 12),
+              let twelveTen = date(16, 12, 10),
+              let twelveThirty = date(16, 12, 30),
+              let twelveFiftyFive = date(16, 12, 55),
+              let thirteenThirty = date(16, 13, 30),
+              let thirteenForty = date(16, 13, 40),
+              let two = date(16, 14),
+              let tomorrowTarget = date(17, 13) else { return false }
+
+        // 1) target 13:00、now 10:00、pct 60、limit 80、buffer 0。
+        let plan1 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 60,
+                                            externalConnected: false,
+                                            estimate: estimate,
+                                            now: ten)
+        let check1 = same(plan1.planningDeadline, target)
+            && approx(plan1.minutesBelow80, 30)
+            && approx(plan1.minutes80To100, 60)
+            && approx(plan1.totalMinutesFromNow, 90)
+            && same(plan1.latestStartAt, elevenThirty)
+            && same(plan1.releaseLimitAt, twelve)
+            && same(plan1.expectedFullAt, target)
+            && plan1.isOnTime
+            && plan1.isBufferFeasible
+            && plan1.currentPercentage == 60
+            && plan1.protectionLimit == 80
+            && approx(plan1.latenessMinutes, 0)
+
+        // 2) 同上但 now 12:00（已超過最晚開始時間）：預估 13:30 充滿、晚 30 分。
+        let plan2 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 60,
+                                            externalConnected: false,
+                                            estimate: estimate,
+                                            now: twelve)
+        let check2 = same(plan2.latestStartAt, elevenThirty)
+            && same(plan2.releaseLimitAt, twelve)
+            && same(plan2.expectedFullAt, thirteenThirty)
+            && !plan2.isOnTime
+            && approx(plan2.latenessMinutes, 30)
+            && !plan2.isBufferFeasible
+            && approx(plan2.totalMinutesFromNow, 90)
+
+        // 3) pct 80、limit 80、buffer 0。
+        let plan3 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 80,
+                                            externalConnected: true,
+                                            estimate: estimate,
+                                            now: ten)
+        let check3 = approx(plan3.minutesBelow80, 0)
+            && approx(plan3.minutes80To100, 60)
+            && approx(plan3.totalMinutesFromNow, 60)
+            && same(plan3.latestStartAt, twelve)
+            && same(plan3.releaseLimitAt, twelve)
+            && same(plan3.expectedFullAt, target)
+            && plan3.isOnTime
+            && plan3.isBufferFeasible
+
+        // 4) pct 90、limit 80、buffer 0：電量已高於保護上限，解除時間為最晚開始時間 12:30。
+        let plan4 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 90,
+                                            externalConnected: true,
+                                            estimate: estimate,
+                                            now: ten)
+        let check4 = approx(plan4.minutesBelow80, 0)
+            && approx(plan4.minutes80To100, 30)
+            && approx(plan4.totalMinutesFromNow, 30)
+            && same(plan4.latestStartAt, twelveThirty)
+            && same(plan4.releaseLimitAt, twelveThirty)
+            && same(plan4.expectedFullAt, target)
+            && plan4.isOnTime
+            && plan4.isBufferFeasible
+
+        // 5) buffer 5、pct 60、limit 80：planning 12:55、最晚開始 11:25、解除上限 11:55、預估充滿 12:55。
+        let plan5 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 5,
+                                            protectionLimit: 80,
+                                            currentPercentage: 60,
+                                            externalConnected: false,
+                                            estimate: estimate,
+                                            now: ten)
+        let check5 = same(plan5.planningDeadline, twelveFiftyFive)
+            && approx(plan5.minutesBelow80, 30)
+            && approx(plan5.minutes80To100, 60)
+            && approx(plan5.totalMinutesFromNow, 90)
+            && same(plan5.latestStartAt, elevenTwentyFive)
+            && same(plan5.releaseLimitAt, elevenFiftyFive)
+            && same(plan5.expectedFullAt, twelveFiftyFive)
+            && plan5.bufferMinutes == 5
+            && plan5.isOnTime
+            && plan5.isBufferFeasible
+
+        // 6) nextTarget：今天已過則明天。
+        let sameDay = TimedChargePlanner.nextTarget(hour: 13, minute: 0, after: eleven, calendar: calendar)
+        let nextDay = TimedChargePlanner.nextTarget(hour: 13, minute: 0, after: two, calendar: calendar)
+        let check6 = same(sameDay, target) && same(nextDay, tomorrowTarget)
+
+        // 7) 已解除上限（releasedAt != nil）：expectedFullAt = now + totalSeconds。
+        let plan7 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 60,
+                                            externalConnected: true,
+                                            estimate: estimate,
+                                            now: ten,
+                                            releasedAt: ten)
+        let check7 = same(plan7.expectedFullAt, elevenThirty)
+            && plan7.isBufferFeasible
+            && plan7.isOnTime
+            && approx(plan7.latenessMinutes, 0)
+            && approx(plan7.totalMinutesFromNow, 90)
+
+        // 8) 已解除上限但 now 12:10：預估 13:40 充滿（晚 40 分）、已無緩衝。
+        let plan8 = TimedChargePlanner.plan(target: target,
+                                            bufferMinutes: 0,
+                                            protectionLimit: 80,
+                                            currentPercentage: 60,
+                                            externalConnected: true,
+                                            estimate: estimate,
+                                            now: twelveTen,
+                                            releasedAt: twelve)
+        let check8 = same(plan8.expectedFullAt, thirteenForty)
+            && !plan8.isBufferFeasible
+            && !plan8.isOnTime
+            && approx(plan8.latenessMinutes, 40)
+            && same(plan8.planningDeadline, target)
+
+        return check1 && check2 && check3 && check4 && check5 && check6 && check7 && check8
+    }
+
     // MARK: - MCL commands
 
     private static func printMCLStatus() {
@@ -289,6 +640,8 @@ enum CLITool {
             "temporarily_disabled": status.temporarilyDisabled,
             "supports_temporary_disable": status.supportsTemporaryDisable,
             "limit": status.limit ?? NSNull(),
+            "target_limit": status.targetLimit ?? NSNull(),
+            "current_charge_limit": status.currentChargeLimit ?? NSNull(),
             "effective_limit": status.effectiveLimit ?? NSNull(),
             "limit_overridden": {
                 if let limit = status.limit, let effective = status.effectiveLimit {
@@ -296,6 +649,7 @@ enum CLITool {
                 }
                 return false
             }(),
+            "calibration_active": status.isCalibrationActive,
             "available_limits": status.availableLimits
         ])
         exit(0)
@@ -394,6 +748,8 @@ enum DumpTool {
             "charge_limit": snapshot.chargeLimit ?? NSNull(),
             "effective_charge_limit": snapshot.effectiveChargeLimit ?? NSNull(),
             "charge_limit_overridden": snapshot.isChargeLimitOverridden,
+            "calibration_active": snapshot.isSystemCalibrationActive || snapshot.isChargingAboveConfiguredLimit,
+            "charging_above_limit": snapshot.isChargingAboveConfiguredLimit,
             "mcl_supported": snapshot.mclSupported,
             "mcl_enabled": snapshot.mclEnabled,
             "mcl_enabled_state": snapshot.mclEnabledState,

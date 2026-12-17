@@ -9,6 +9,10 @@ enum ChargeChangeKind: String, Sendable {
     case schedule = "schedule"
     case topUp = "top_up"
     case topUpExpired = "top_up_expired"
+    case timedChargeHold = "timed_charge_hold"
+    case timedCharge = "timed_charge"
+    case timedChargeComplete = "timed_charge_complete"
+    case timedChargeExpired = "timed_charge_expired"
 }
 
 struct ChargeControlOutcome: Sendable {
@@ -98,6 +102,14 @@ final class ChargingController {
             message = "已為出發前充滿解除上限，充電可至 100%。"
         case .topUpExpired:
             message = "出發前充滿結束，已恢復充電上限 \(target)%。"
+        case .timedChargeHold:
+            message = "定時充滿等待中，已維持充電上限 \(target)%。"
+        case .timedCharge:
+            message = "定時充滿開始，已解除上限至 100%。"
+        case .timedChargeComplete:
+            message = "定時充滿完成，已恢復充電上限 \(target)%。"
+        case .timedChargeExpired:
+            message = "定時充滿結束，已恢復充電上限 \(target)%。"
         default:
             message = "已將充電上限設為 \(target)%，回讀驗證成功。"
         }

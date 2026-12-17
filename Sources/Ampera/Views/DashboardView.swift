@@ -6,6 +6,7 @@ import Charts
 struct DashboardView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var glass: SystemGlassAppearance
+    @Environment(\.openWindow) private var openWindow
     @State private var selection: String? = "overview"
 
     var body: some View {
@@ -20,6 +21,10 @@ struct DashboardView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 900, minHeight: 620)
+        .onAppear {
+            // 視窗建立時把 openWindow 動作註冊給 AppDelegate，供 Dock 圖示 reopen 使用。
+            DashboardWindowOpener.shared.register { openWindow(id: "dashboard") }
+        }
     }
 
     private var sidebar: some View {
@@ -127,10 +132,13 @@ struct OverviewView: View {
                         selection = "protection"
                     }
 
-                    if snapshot.isChargeLimitOverridden,
-                       let effective = snapshot.effectiveChargeLimit,
+                    if model.isSystemOverrideActive,
                        let configured = snapshot.chargeLimit {
-                        ChargeOverrideBanner(configuredLimit: configured, effectiveLimit: effective)
+                        ChargeOverrideBanner(configuredLimit: configured,
+                                             effectiveLimit: snapshot.effectiveChargeLimit,
+                                             percentage: snapshot.percentage,
+                                             externalConnected: snapshot.externalConnected,
+                                             startedAt: model.calibrationStartedAt)
                     }
 
                     AmperaSectionHeader(title: "即時資料", subtitle: "IOKit · SMC · PowerUI")
@@ -551,8 +559,8 @@ struct AboutView: View {
                 header
 
                 aboutCard(title: "這個版本", systemImage: "sparkles") {
-                    InfoRow(label: "版本", value: "0.4.0（M4：登入啟動 / Onboarding / 每週校準充滿 / DMG）")
-                    InfoRow(label: "狀態", value: "自動化、歷史趨勢與每週充滿已啟用")
+                    InfoRow(label: "版本", value: "0.5.2（M5：定時充滿 / 充電時間學習；校正偵測與選單列修正）")
+                    InfoRow(label: "狀態", value: "自動化、定時充滿、歷史趨勢與每週充滿已啟用")
                     InfoRow(label: "建置", value: "SwiftPM · 原生 SwiftUI")
                 }
 
@@ -565,6 +573,8 @@ struct AboutView: View {
                     Text("排程：依星期與時間自動切換上限；手動調整後 10 分鐘內不覆寫。")
                     Text("出發前充滿：暫時解除上限，到期或充滿後自動恢復原本的保護上限。")
                     Text("每週校準充滿：在設定的時間提醒或自動充滿一次，降低 macOS 電池校正突然忽略上限的機率。")
+                    Text("系統校正偵測：即使 macOS 的 mitigation 讓 PowerUI 仍回報原上限，也會從「電量高於上限仍充電」偵測出來；校正結束後自動重新套用保護上限，接電時放電回上限。")
+                    Text("定時充滿：依歷史學習的兩段充電時間，在指定目標時間前解除上限，充滿 100% 後立刻恢復。")
                     Text("所有自動變更都會回讀驗證、寫入本機事件紀錄，並可選擇通知。")
                 }
 

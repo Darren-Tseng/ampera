@@ -12,6 +12,8 @@ struct ExportDataset {
     let samples: [HistoryPoint]
     let schedule: ChargeSchedule
     let topUp: TopUpSession?
+    let timedCharge: TimedChargeSession?
+    let chargeEstimate: ChargeTimeEstimate
     let calibration: CalibrationPlan
 }
 
@@ -136,6 +138,25 @@ enum ExportService {
                 "started_at": formatter.string(from: topUp.startedAt)
             ] as [String: Any]
         }
+
+        if let timedCharge = data.timedCharge {
+            root["timed_charge"] = [
+                "target": formatter.string(from: timedCharge.target),
+                "previous_limit": timedCharge.previousLimit,
+                "buffer_minutes": timedCharge.bufferMinutes,
+                "created_at": formatter.string(from: timedCharge.createdAt),
+                "released_at": timedCharge.releasedAt.map { formatter.string(from: $0) } ?? NSNull()
+            ] as [String: Any]
+        }
+
+        root["charge_time_estimate"] = [
+            "below80_minutes_per_percent": data.chargeEstimate.below80MinutesPerPercent,
+            "below80_samples": data.chargeEstimate.below80SampleCount,
+            "from80to100_minutes": data.chargeEstimate.minutes80To100,
+            "from80to100_samples": data.chargeEstimate.from80To100SampleCount,
+            "uses_fallback_below80": !data.chargeEstimate.hasBelow80Data,
+            "uses_fallback_80to100": !data.chargeEstimate.has80To100Data
+        ] as [String: Any]
 
         root["calibration_plan"] = [
             "enabled": data.calibration.isEnabled,
@@ -329,7 +350,7 @@ struct ReportDocument: View {
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
             Spacer()
-            Text("Ampera 0.4.0")
+            Text("Ampera 0.5.2")
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
         }

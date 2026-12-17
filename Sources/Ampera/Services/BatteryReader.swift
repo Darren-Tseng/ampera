@@ -131,7 +131,9 @@ enum MCLReader {
             temporarilyDisabled: state.enabled_state == 3,
             supportsTemporaryDisable: state.supports_temporary_disable,
             limit: state.current_limit > 0 ? Int(state.current_limit) : nil,
-            effectiveLimit: state.supports_effective_limit && state.effective_limit > 0
+            targetLimit: state.supports_target_limit && state.target_limit > 0
+                ? Int(state.target_limit) : nil,
+            currentChargeLimit: state.supports_effective_limit && state.effective_limit > 0
                 ? Int(state.effective_limit) : nil,
             availableLimits: limits
         )

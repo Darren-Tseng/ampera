@@ -4,7 +4,7 @@ import Darwin
 
 @main
 struct AmperaApp: App {
-    @StateObject private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var glass = SystemGlassAppearance()
 
     init() {
@@ -15,138 +15,86 @@ struct AmperaApp: App {
 
     var body: some Scene {
         WindowGroup("Ampera", id: "dashboard") {
-            DashboardView()
-                .environmentObject(model)
+            RootContentView()
+                .environmentObject(appDelegate.model)
                 .environmentObject(glass)
-                .sheet(isPresented: $model.showOnboarding) {
-                    OnboardingView()
-                        .environmentObject(model)
-                        .environmentObject(glass)
-                }
         }
         .defaultSize(width: 1000, height: 680)
 
         Settings {
             SettingsView()
-                .environmentObject(model)
+                .environmentObject(appDelegate.model)
                 .environmentObject(glass)
                 .frame(minWidth: 680, minHeight: 620)
         }
-
-        MenuBarExtra {
-            MenuBarPanel()
-                .environmentObject(model)
-        } label: {
-            MenuBarLabel(snapshot: model.snapshot)
-        }
-        .menuBarExtraStyle(.menu)
     }
 }
 
-struct MenuBarLabel: View {
-    let snapshot: BatterySnapshot?
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: BatteryGlyph.symbol(for: snapshot?.percentage ?? 0,
-                                                  charging: snapshot?.isCharging ?? false))
-            Text(snapshot.map { "\($0.percentage)%" } ?? "--")
-        }
-    }
-}
-
-struct MenuBarPanel: View {
+/// 根視圖觀察 model，讓設定頁重新開啟導覽等功能仍能驅動 onboarding sheet。
+private struct RootContentView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.openWindow) private var openWindow
+    @EnvironmentObject private var glass: SystemGlassAppearance
 
     var body: some View {
-        if let snapshot = model.snapshot {
-            Text("\(snapshot.percentage)% · \(snapshot.stateText)")
-            Text("電池溫度 " + (snapshot.temperatureCelsius.map { String(format: "%.1f°C", $0) } ?? "—"))
-            Text("功率 " + String(format: "%.1f W", snapshot.powerWatts))
-            Text("充電上限 " + snapshot.limitSummary)
-            if snapshot.isChargeLimitOverridden, let effective = snapshot.effectiveChargeLimit {
-                Text("⚠️ macOS 電池校正中（有效上限 \(effective)%）")
+        DashboardView()
+            .sheet(isPresented: $model.showOnboarding) {
+                OnboardingView()
+                    .environmentObject(model)
+                    .environmentObject(glass)
             }
-            Divider()
-            chargeLimitMenu(snapshot)
-            topUpMenu()
-            Divider()
-        } else {
-            Text("正在讀取電池資料…")
-            Divider()
-        }
+    }
+}
 
-        Button("開啟儀表板") {
-            openWindow(id: "dashboard")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        Divider()
-        Button("結束 Ampera") {
-            NSApplication.shared.terminate(nil)
-        }
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var modelStorage: AppModel?
+    private var menuBarController: MenuBarController?
+
+    /// 延後建立：--dump 等 CLI 指令會在 AmperaApp.init() 就結束，不需要啟動輪詢與選單列。
+    var model: AppModel {
+        if let modelStorage { return modelStorage }
+        let model = AppModel()
+        modelStorage = model
+        return model
     }
 
-    private func topUpMenu() -> some View {
-        Menu("出發前充滿") {
-            if model.topUp != nil {
-                Button("取消並恢復上限") {
-                    Task { await model.cancelTopUp() }
-                }
-            } else {
-                Button("30 分鐘後") {
-                    Task { await model.startTopUp(deadline: Date().addingTimeInterval(1_800)) }
-                }
-                Button("1 小時後") {
-                    Task { await model.startTopUp(deadline: Date().addingTimeInterval(3_600)) }
-                }
-                Button("2 小時後") {
-                    Task { await model.startTopUp(deadline: Date().addingTimeInterval(7_200)) }
-                }
-            }
-        }
-        .disabled(!model.canStartTopUp && model.topUp == nil)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // 不走 SwiftUI MenuBarExtra(.menu)：AppModel 每秒更新 snapshot 會讓它重建 NSMenu，
+        // 正在展開的子選單（設定充電上限等）就會被收走。改用只建立一次的原生狀態列圖示與選單。
+        menuBarController = MenuBarController(model: model)
     }
 
-    @ViewBuilder
-    private func chargeLimitMenu(_ snapshot: BatterySnapshot) -> some View {
-        Menu("設定充電上限") {
-            if snapshot.availableLimits.isEmpty {
-                Text("此系統不支援")
-            } else {
-                ForEach(snapshot.availableLimits, id: \.self) { level in
-                    Button {
-                        Task { await model.applyLimit(level) }
-                    } label: {
-                        if snapshot.chargeLimit == level && !snapshot.mclTemporarilyDisabled {
-                            Label("\(level)%", systemImage: "checkmark")
-                        } else {
-                            Text("\(level)%")
-                        }
-                    }
-                    .disabled(model.isApplyingLimit)
-                }
-            }
-
-            Divider()
-
-            Button("回復 100%（解除上限）") {
-                Task { await model.applyLimit(100) }
-            }
-            .disabled(model.isApplyingLimit || ((snapshot.chargeLimit ?? 100) >= 100 && !snapshot.mclTemporarilyDisabled))
-
-            if snapshot.mclTemporarilyDisabled {
-                Button("恢復上限 \(model.lastProtectionLimit)%") {
-                    Task { await model.reapplyProtectionLimit() }
-                }
-                .disabled(model.isApplyingLimit)
-            } else if model.canTemporarilyDisable {
-                Button("暫時解除上限") {
-                    Task { await model.temporarilyDisableLimit() }
-                }
-                .disabled(model.isApplyingLimit)
-            }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // 按紅色關閉鈕後 App 仍在執行但沒有視窗；點 Dock 圖示時要把儀表板叫回來。
+        if !flag {
+            DashboardWindowOpener.shared.open()
         }
-        .disabled(!snapshot.mclSupported)
+        return true
+    }
+}
+
+/// 把 SwiftUI 的 `openWindow` 動作借給 AppDelegate，讓 Dock 圖示的 reopen 事件也能開回儀表板。
+@MainActor
+final class DashboardWindowOpener {
+    static let shared = DashboardWindowOpener()
+
+    private var openWindowAction: (() -> Void)?
+
+    func register(_ action: @escaping () -> Void) {
+        openWindowAction = action
+    }
+
+    func open() {
+        NSApp.activate(ignoringOtherApps: true)
+
+        // 視窗被縮到 Dock / 被隱藏時，直接把既有視窗叫回前景。
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        // 沒有視窗（例如按了紅色關閉鈕）時，透過 SwiftUI 建立新的儀表板視窗。
+        openWindowAction?()
     }
 }

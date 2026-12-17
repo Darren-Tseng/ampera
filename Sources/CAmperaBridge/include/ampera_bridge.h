@@ -19,9 +19,14 @@ typedef struct {
     /* 0 = 停用, 1 = 啟用, 3 = 暫時解除（實測值）。 */
     uint64_t enabled_state;
     bool supports_temporary_disable;
-    /* 系統目前「實際生效」的充電上限；可能因電池校正而大於使用者設定。 */
+    /* PowerUI currentChargeLimit：舊的「有效上限」欄位。實測 macOS 電池校正結束後
+       這個值不一定會回落（會殘留 100），只能當後備，不可單獨用來判斷校正。 */
     uint64_t effective_limit;
     bool supports_effective_limit;
+    /* PowerUI powerLogStatus 的 chargeLimitTargetSoC：系統實際套用的充電目標 SoC。
+       校正期間會暫時變成 100，結束後回到使用者設定值；用來判斷校正比 currentChargeLimit 可靠。 */
+    uint64_t target_limit;
+    bool supports_target_limit;
 } ampera_mcl_state;
 
 typedef struct {

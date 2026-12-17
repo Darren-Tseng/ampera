@@ -145,23 +145,72 @@ struct InfoRow: View {
     }
 }
 
+/// macOS 電池校正（battery gauging）的文案工具：持續時間、狀態描述。
+enum CalibrationText {
+    static func duration(since start: Date?, now: Date = Date()) -> String? {
+        guard let start else { return nil }
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        if seconds < 60 { return "不到 1 分鐘" }
+        let days = seconds / 86_400
+        let hours = (seconds % 86_400) / 3_600
+        let minutes = (seconds % 3_600) / 60
+        if days > 0 { return "\(days) 天 \(hours) 小時" }
+        if hours > 0 { return "\(hours) 小時 \(minutes) 分" }
+        return "\(minutes) 分"
+    }
+}
+
 /// macOS 電池校正（battery gauging）會暫時忽略充電上限，需要明確提示使用者。
+/// 依電量分成「校正中」與「已充滿、等待系統收尾」兩種文案，並顯示已持續時間。
 struct ChargeOverrideBanner: View {
     let configuredLimit: Int
-    let effectiveLimit: Int
+    /// PowerUI 回報的有效上限（只有高於設定上限時才有意義；mitigation 情況下可能仍等於設定上限）。
+    let effectiveLimit: Int?
+    let percentage: Int
+    let externalConnected: Bool
+    let startedAt: Date?
+
+    private var atFullCharge: Bool { percentage >= 100 }
+
+    private var effectiveText: String {
+        guard let effectiveLimit, effectiveLimit > configuredLimit else { return "" }
+        return "系統目前的有效上限是 \(effectiveLimit)%・"
+    }
+
+    private var title: String {
+        if atFullCharge {
+            return "電池已充滿 100%，等待 macOS 完成校正"
+        }
+        return "macOS 電池校正中，暫時忽略 \(configuredLimit)% 上限"
+    }
+
+    private var detail: String {
+        if atFullCharge {
+            if externalConnected {
+                return effectiveText + "校正期間 macOS 會暫停 \(configuredLimit)% 上限，因此即使接電也會維持在 100%，不會自動放電回 \(configuredLimit)%；校正結束後 Ampera 會自動重新套用上限，接電時就會放電回 \(configuredLimit)%。若想立刻停止充電，請拔掉電源。"
+            }
+            return effectiveText + "目前未接電源；校正結束後 Ampera 會自動重新套用 \(configuredLimit)% 上限，接回電源時會放電回 \(configuredLimit)%。"
+        }
+        return effectiveText + "這是 macOS powerd 的定期電池校準（battery gauging）；校正期間系統會暫停 \(configuredLimit)% 上限，完成後 Ampera 會自動重新套用 \(configuredLimit)% 上限。若想立刻停止充電，請拔掉電源。"
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: atFullCharge ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(Color.orange)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 3) {
-                Text("macOS 電池校正中，暫時忽略 \(configuredLimit)% 上限")
+                Text(title)
                     .font(.callout.weight(.medium))
-                Text("系統目前的有效上限是 \(effectiveLimit)%。這是 macOS powerd 的定期電池校準（battery gauging），完成後會自動恢復；若想立刻停止充電，請拔掉電源。")
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let duration = CalibrationText.duration(since: startedAt) {
+                    Text("校正已持續 \(duration)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
             }
             Spacer(minLength: 8)
         }

@@ -1,6 +1,6 @@
-# 設計說明：Liquid Glass、充電控制與 M4 打磨
+# 設計說明：Liquid Glass、充電控制、M4 打磨與 M5 定時充滿
 
-> 2026-12-10 · 對應 macOS 27.2.1（Xcode 27.2 / SDK 27.2）· 版本 0.4.0
+> 2026-12-16 · 對應 macOS 27.2.1（Xcode 27.2 / SDK 27.2）· 版本 0.5.0
 
 ## 1. 設計原則
 
@@ -79,11 +79,15 @@
 | `Services/SystemGlassAppearance.swift` | 系統外觀與輔助使用設定觀察 |
 | `Services/ChargingController.swift` | 寫入、回讀驗證、結果訊息 |
 | `Services/AppModel.swift` | UI 狀態、事件記錄、通知、刷新 |
+| `Services/MenuBarController.swift` | 原生選單列圖示與選單；展開期間凍結結構、延後按鈕刷新 |
 | `Services/NotificationService.swift` | 通知授權與送出（可降級） |
-| `Services/HistoryStore.swift` | SQLite samples + charge_events |
+| `Services/HistoryStore.swift` | SQLite samples + charge_events；`chargeTimeEstimate` 取近 60 天樣本 |
 | `Services/PreviewRenderer.swift` | 開發用離屏預覽（`--render-preview`） |
-| `Views/ChargeProtectionView.swift` | M2 控制頁 |
+| `Views/ChargeProtectionView.swift` | M2 控制頁、校正助手與定時充滿卡片 |
 | `Models/Automation.swift` | 排程規則 / 引擎、出發前充滿 session |
+| `Models/ChargingTimeLearning.swift` | 兩段充電時間學習、fallback、定時充滿 session 與規劃公式 |
+| `Views/TimedChargeView.swift` | 定時充滿卡片與目標時間 sheet |
+| `Services/CLITool.swift` | `--self-check`、`--charge-estimate`、預覽與匯出 CLI |
 | `Services/ExportService.swift` | CSV / JSON / PDF 匯出與報告版面 |
 | `Views/DashboardView.swift` | 總覽 / 健康 / 充電 / 關於 |
 | `Views/ScheduleView.swift` | 排程規則列表與編輯器 |
@@ -165,8 +169,14 @@ macOS 電池校正（battery gauging）的時機由 powerd 依 DOD0 / QMax / 上
 
 ### 校正偵測
 
-- MCL 讀取新增 currentChargeLimit（有效上限）：設定上限 80、有效上限 100 代表系統正在覆寫。
-- App 只在狀態「變化」時記錄 system_override / system_override_ended，啟動時的初次觀察不重複寫事件。
+  - 有效上限取自 PowerUI powerLogStatus 的 chargeLimitTargetSoC：設定上限 80、目標 100 代表系統正在覆寫。舊的 currentChargeLimit 在校正結束後實測會殘留 100（造成「校正中」卡住），只作為取不到目標值時的後備。
+  - **行為型偵測（2026-12-16 修正）**：macOS powerd 的 battery gauging 會以 mitigation 暫停 SOC limit policy，但實測 `chargeLimitTargetSoC` 仍維持設定上限（80），只讀欄位會漏判。因此新增 `ChargeOverrideDetector`：上限生效中（<100、未暫時解除）、接電、電量高於上限且仍在充電（`isCharging` 或功率 > 0.5W；含 100% 接電微量充電）持續 60 秒，也判定為系統校正。使用者自己「暫時解除上限」或把上限設為 100% 不算。
+  - **自動重新套用**：校正結束或拔電後，若保護上限生效中且電量仍高於上限，App 會自動以 `reapply_limit` 事件重新套用一次上限（同一上限不重複寫入、5 分鐘冷卻、不與出發前充滿／定時充滿競爭），讓 macOS 的 SOC limit policy 恢復，接電時就會放電回上限（實測 12/11 00:05–00:44 曾由 96% 放電回 80%）。
+  - **UI 狀態**：總覽／保護頁／選單列／校正助手改用 `AppModel.isSystemOverrideActive`（包含行為型判定）；文案說明校正期間維持 100%、不會自動放電回 80%，校正結束後 App 會自動重新套用上限並放電回上限。`--dump` 新增 `charging_above_limit`，`calibration_active` 納入行為型判定。
+- 只有「系統造成的覆寫」才算校正：使用者自己按「暫時解除上限」（enabled_state = 3）時，有效上限也可能大於設定值，這種情況不顯示校正警告、也不寫 system_override 事件。
+- App 只在狀態「變化」時記錄 system_override / system_override_ended，啟動時的初次觀察不重複寫事件。校正開始時間會從 SQLite 的 system_override 事件還原，重啟 App 後仍可顯示已持續多久。
+- 提示文案分兩段：尚未充滿時顯示「校正中，完成後會恢復」；已充滿 100% 時改成「等待系統完成校正，建議保持接電」，並在橫幅與選單列顯示校正已持續時間。
+- 關閉主視窗後點 Dock 圖示（reopen 事件）會經 NSApplicationDelegate 把儀表板視窗叫回前景，不必再從選單列開一次。
 - 事件時間軸標題為「系統校正 / 校正結束」；保護頁顯示「電池校正助手」。
 
 ### DMG
@@ -175,7 +185,57 @@ macOS 電池校正（battery gauging）的時機由 powerd 依 DOD0 / QMax / 上
 - 產物：build/Ampera-0.4.0.dmg（約 1.5 MB）。
 - 安裝後建議把 App 放進 /Applications，登入項目才能穩定註冊。
 
-## 8. 已知限制
+## 8. M5：定時充滿與充電時間學習
+
+目標：在不長時間維持 100% 的前提下，依使用者指定的外出時間，用本機歷史資料估出「低於 80% → 80%」與「80% → 100%」兩段時間；先維持保護上限等待，時間到了才解除上限，充滿 100% 後立刻恢復保護上限。
+
+### 充電時間學習（`Models/ChargingTimeLearning.swift`）
+
+- **資料範圍**：`HistoryStore.chargeTimeEstimate()` 取近 60 天（`ChargeTimeLearner.lookbackDays = 60`）、最多 1,000,000 筆樣本，只用 timestamp / percentage / powerWatts；唯讀，不碰系統設定。`--charge-estimate` 可輸出估計 JSON。
+- **充電段（episode）切分**：依時間排序後，`powerWatts > 0.5` 視為充電中；目前沒有 episode 時，遇到充電中的樣本（或連續資料中電量上升的樣本）才開始新 episode。開始後遇到下列情況結束 episode：
+  1. 與前一樣本間隔 > 180 秒（資料中斷／睡眠）；
+  2. 電量下降；
+  3. 電量不變且功率 ≤ 0.5W 持續 ≥ 180 秒（例如停在 80% 上限、或充飽後停住）。
+  短暫掉功率（< 180 秒，例如實測 40 秒掉到 −1W）會橋接，不中斷 episode。
+- **越過門檻時間**：對 80% 與 100% 門檻找第一個 `pct >= threshold` 的樣本，並用前後樣本的百分比與時間線性內插，避免整數跳階造成誤差。
+- **低於 80% 速率**：只採 episode 起點 < 80%、有越過 80%、且 `80 − startPct >= 3` 的 episode（避免 78→80 這類過短雜訊）；`rate = (t80 − startTs) / 60 / (80 − startPct)` 分/%，只接受 0.05…15 分/%。以電量跨度（`80 − startPct`）加權平均：`Σ(rate × span) / Σ(span)`；樣本數為接受的 episode 數。
+- **80% → 100% 時間**：只採 episode 起點 ≤ 80%、同時越過 80% 與 100%、且 `t100 > t80` 的 episode；`(t100 − t80) / 60` 分鐘，只接受 5…240 分鐘；取中位數，樣本數為接受的 episode 數。80% 停留（功率 ≤ 0.5W 且電量不變持續 ≥ 180 秒）會結束前一段 episode，因此不會把 80% 停留時間算進 80→100。
+- **Fallback**：沒有可用樣本時使用預設值——低於 80% 為 1.5 分/%、80% → 100% 為 70 分鐘，樣本數 0；UI 顯示「預設，尚無紀錄」。
+- **誤差來源**：實際充電時間受電池溫度、系統負載、充電功率與電量曲線（80% 以上通常較慢）影響；估計是歷史平均／中位數，不是即時模型。
+
+### 規劃公式（`TimedChargePlanner`）
+
+輸入：目標時間 `target`、緩衝 `bufferMinutes`（預設 5；UI 可選 0 / 5 / 10 / 15）、保護上限 `protectionLimit`（clamp 80…100）、目前電量 `currentPercentage`、是否接電、估計值與 `now`。
+
+- `planningDeadline = target − buffer` 分鐘；排程對準扣除緩衝後的時間，確保提早充滿。
+- `minutesBelow80 = estimate.minutesTo80(pct)`（≥ 80 為 0）；`minutes80To100 = estimate.minutes80To100(pct)`（< 80 回傳完整 80→100 時間；80…99 依比例分攤；≥ 100 為 0）；`total = minutesBelow80 + minutes80To100`。
+- `latestStartAt = planningDeadline − total`：目前未接電時，最晚應插電開始充電的時間。
+- 解除上限時間 `releaseLimitAt`：
+  - 目前電量高於保護上限：`max(now, latestStartAt)`（解除前不會充電）。
+  - 否則令 `desired = planningDeadline − limitToFullSeconds`，其中 `limitToFullSeconds = (100 − limit) / 20 × minutes80To100 × 60`；`reachLimitSeconds` 為目前電量充到保護上限的估計秒數（低於 80 用低於 80 速率加上保護上限以上比例；80 以上依比例；已達上限為 0）。若 `now + reachLimitSeconds <= desired`，`releaseLimitAt = desired`（先充到保護上限等待）；否則 `releaseLimitAt = now`（時間不足，立刻解除）。
+- `expectedFullAt = max(planningDeadline, now + total)`；`isOnTime = expectedFullAt <= target + 1 秒`（1 秒浮點容忍）；`latenessMinutes = max(0, expectedFullAt − target) / 60`；`isBufferFeasible = now + total <= planningDeadline`。時間不足時預估充滿會晚於目標，UI 以橘色提醒。
+- 進行中 session 已解除上限（`releasedAt != nil`）時，`expectedFullAt` 改以「現在 + 剩餘估計」計算（不取 `max(planningDeadline, …)`），`isBufferFeasible` 也改為 `expectedFullAt <= planningDeadline`，讓已解除後的預計充滿時間與倒數反映實際進度；規劃階段（尚未解除）仍用上面的 `max` 公式。
+- `nextTarget(hour:minute:after:)` 回傳下一個指定時刻（今天已過或等於現在則明天），UI 預設目標時間為下一個 13:00。
+
+### 自動化流程
+
+1. 使用者在保護頁「定時充滿」卡片按「設定目標時間…」，於 sheet 選擇目標日期時間與緩衝；sheet 以 `timedChargePreview` 即時顯示目前電量、兩段估計、最晚開始充電時間、預計解除上限與預估充滿時間，時間不足或可能晚於目標時顯示警告。電池已滿 100%、MCL 不支援、已有其他充滿進行中，或沒有可用保護上限（目前上限 100 且沒有上次保護上限）時不可排程。
+2. 確認後 `startTimedCharge` 建立並保存 `TimedChargeSession`（目標、原保護上限、建立時間、是否已解除、緩衝、是否已通知）並立刻評估：若已到解除時間就直接解除上限（見第 4 點）；否則進入等待期間，若目前上限偏離保護上限就套用保護上限並記錄 `timed_charge_hold`（定時充滿等待）。
+3. **等待期間**：維持保護上限，不提前跳到 100%；UI 顯示「預計 HH:mm 解除上限」，未接電源時顯示「最晚 HH:mm 前插電」，超過最晚插電時間以橘色提醒。
+4. **到解除時間**：App 自動把上限設為 100%，記錄 `timed_charge`（定時充滿開始），充電至 100%。
+5. **充滿**：偵測到 100% 立刻恢復原保護上限，記錄 `timed_charge_complete`（定時充滿完成）並通知，避免長時間維持 100%。
+6. **目標時間後**：已解除上限但尚未充滿時，繼續充電並在第一次超過 `target` 時通知一次；最晚到 `target + 20 分鐘`（`TimedChargeSession.graceInterval`），若仍未充滿、或期間拔掉電源，就結束定時充滿、恢復保護上限並記錄 `timed_charge_expired`（定時充滿結束）。若尚未解除上限就已到 `target`（例如解除失敗或 App 曾暫停），也直接結束並恢復。
+7. **取消與手動改上限**：使用者可按「取消定時充滿／取消並恢復」，需要時恢復原保護上限並清除 session；套用上限中按鈕停用，避免競態。若使用者手動改上限或暫時解除，會自動取消定時充滿 session（不覆寫使用者的新選擇），避免互相覆寫。
+8. **事件**：`timed_charge_hold`（定時充滿等待）、`timed_charge`、`timed_charge_complete`、`timed_charge_expired` 寫入 `charge_events`；保護頁與歷史時間軸顯示對應標題與圖示。
+
+> 與出發前充滿的差異：出發前充滿是「立刻解除上限，到期或充滿後恢復」；定時充滿多了「先維持保護上限等待、到時才解除」與「依歷史估計反推最晚開始時間」。兩者皆由 App 端邏輯執行，App 未執行時不會觸發。
+
+### 版本與驗證
+
+- 版本：0.5.0（Build 6）；`--self-check` 加入 `charge_learning_check` 與 `timed_charge_check` 並納入 exit code。
+- 驗收證據（build、`--charge-estimate`、`--render-preview`、DMG）記錄於 [專案狀態](STATUS.md) 的 M5 章節。
+
+## 9. 已知限制
 
 - 離屏預覽無法合成 Liquid Glass（會顯示材質版），玻璃效果需實際開啟 App 檢視。
 - 玻璃與系統著色行為由 OS 控制；不同 macOS 版本可能有細節差異。
@@ -187,3 +247,7 @@ macOS 電池校正（battery gauging）的時機由 powerd 依 DOD0 / QMax / 上
 - 每週校準充滿只在 App 執行時檢查；App 未執行（也未登入啟動）不會觸發。錯過超過 6 小時不補做。
 - 「自動充滿」需要接上電源；未接電源時只會提醒，避免上限長時間停在 100%。
 - macOS 電池校正無法指定或關閉；App 僅偵測、提示與提前安排，不保證校正不會發生。
+- 電池校正（mitigation）期間 macOS 會暫停 SOC limit policy 並維持 100%；此時第三方 App 無法強制放電回 80%，只能拔電停止充電。校正結束／拔電後 App 會自動重新套用保護上限；若系統仍拒絕寫入，會顯示失敗事件與通知。
+- 充電時間估計受溫度與負載影響；80% → 100% 需有近 60 天內完整的歷史充電段，否則退回預設 70 分（低於 80% 預設 1.5 分/%）。
+- 定時充滿時間不足時會晚於目標；目標後最多寬限 20 分鐘。
+- 定時充滿由 App 端邏輯執行：等待期間 App 未執行不會解除上限；解除後若 App 結束，系統維持最後上限，下次開啟才處理。App 未執行（也未登入啟動）時不會觸發。若是手動改上限，會取消進行中的定時充滿。

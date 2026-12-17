@@ -121,6 +121,7 @@ bool ampera_smc_read(ampera_smc_readings *out) {
 - (BOOL)setMCLLimit:(unsigned char)limit error:(NSError **)err;
 - (BOOL)temporarilyDisableMCL:(NSError **)err;
 - (unsigned long long)currentChargeLimit:(NSError **)err;
+- (id)powerLogStatus;
 @end
 
 #pragma mark - MCL write helpers
@@ -229,6 +230,24 @@ bool ampera_mcl_read(ampera_mcl_state *out) {
     if (out->supports_effective_limit) {
         err = nil;
         out->effective_limit = [client currentChargeLimit:&err];
+    }
+
+    // chargeLimitTargetSoC 才是系統實際套用的充電目標：校正期間為 100，校正結束會回到使用者設定值。
+    // currentChargeLimit 在校正結束後實測會殘留 100，因此只當後備。
+    out->supports_target_limit = [client respondsToSelector:@selector(powerLogStatus)] ? true : false;
+    if (out->supports_target_limit) {
+        id logStatus = nil;
+        @try {
+            logStatus = [client powerLogStatus];
+        } @catch (__unused NSException *exception) {
+            logStatus = nil;
+        }
+        if ([logStatus isKindOfClass:[NSDictionary class]]) {
+            id value = [logStatus objectForKey:@"chargeLimitTargetSoC"];
+            if ([value isKindOfClass:[NSNumber class]]) {
+                out->target_limit = [value unsignedLongLongValue];
+            }
+        }
     }
     err = nil;
     out->smart_charging_enabled = ([client isSmartChargingCurrentlyEnabled:&err] != 0);

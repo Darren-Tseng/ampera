@@ -11,7 +11,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastFullChargeAt: Date?
     @Published private(set) var schedule: ChargeSchedule
     @Published private(set) var topUp: TopUpSession?
+    /// 定時充滿：依歷史學習的兩段充電時間，把 100% 對準指定目標時間。
+    @Published private(set) var timedCharge: TimedChargeSession?
+    /// 由 SQLite 歷史樣本學到的兩段充電時間模型（低於 80% → 80%、80% → 100%）。
+    @Published private(set) var chargeEstimate: ChargeTimeEstimate = .fallback
     @Published private(set) var calibrationPlan: CalibrationPlan
+    /// macOS 系統校正（battery gauging）的開始時間；僅在 `snapshot.isSystemCalibrationActive` 時有效。
+    @Published private(set) var calibrationStartedAt: Date?
+    /// macOS 系統校正/上限暫停目前是否生效（含 PowerUI 欄位看不出來、但實際充電高於上限的 mitigation 情況）。
+    @Published private(set) var isSystemOverrideActive = false
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var isApplyingLimit = false
     @Published private(set) var controlMessage: String?
@@ -46,6 +54,11 @@ final class AppModel: ObservableObject {
     private var previousExternalConnected: Bool?
     private var previousChargeOverride: Bool?
     private var isEvaluatingAutomation = false
+    private var overrideDetector = ChargeOverrideDetector()
+    private var lastOverrideDetectorState: ChargeOverrideDetector.State = .inactive
+    /// 已在「電量高於上限」時自動重新套用過上限的門檻值，避免重複寫入；回到上限以下就重設。
+    private var aboveLimitReapplyHandledForLimit: Int?
+    private var lastAutoReapplyAt: Date?
 
     init() {
         let defaults = UserDefaults.standard
@@ -61,11 +74,15 @@ final class AppModel: ObservableObject {
         }
         schedule = ChargeSchedule.load()
         topUp = TopUpSession.load()
+        timedCharge = TimedChargeSession.load()
         calibrationPlan = CalibrationPlan.load()
         events = store.recentChargeEvents()
+        calibrationStartedAt = store.latestSystemOverrideStart()
+        chargeEstimate = store.chargeTimeEstimate()
         dailyStats = store.dailyStats(since: Date().addingTimeInterval(-30 * 86_400))
         dataSampleCount = store.sampleCount(since: Date().addingTimeInterval(-30 * 86_400))
         refresh()
+        recordChargeOverrideIfNeeded()
         startTimer()
         Task { await evaluateAutomation(forceSchedule: true) }
     }
@@ -77,6 +94,8 @@ final class AppModel: ObservableObject {
          previewDailyStats: [DailyBatteryStat] = [],
          previewSchedule: ChargeSchedule = ChargeSchedule(),
          previewTopUp: TopUpSession? = nil,
+         previewTimedCharge: TimedChargeSession? = nil,
+         previewChargeEstimate: ChargeTimeEstimate = .fallback,
          previewCalibrationPlan: CalibrationPlan = CalibrationPlan()) {
         loginItem = LoginItemService()
         lastProtectionLimit = 80
@@ -87,7 +106,10 @@ final class AppModel: ObservableObject {
         lastFullChargeAt = nil
         schedule = previewSchedule
         topUp = previewTopUp
+        timedCharge = previewTimedCharge
+        chargeEstimate = previewChargeEstimate
         calibrationPlan = previewCalibrationPlan
+        calibrationStartedAt = nil
         snapshot = previewSnapshot
         history = previewHistory
         events = previewEvents
@@ -108,9 +130,48 @@ final class AppModel: ObservableObject {
     }
 
     var canStartTopUp: Bool {
-        guard let snapshot, snapshot.mclSupported, topUp == nil else { return false }
+        guard let snapshot, snapshot.mclSupported, topUp == nil, timedCharge == nil else { return false }
         guard let limit = snapshot.chargeLimit else { return false }
         return limit < 100
+    }
+
+    // MARK: - 定時充滿（歷史學習）
+
+    /// 可用於等待期間的保護上限：目前上限 < 100 優先，否則退回上次保護上限。
+    var timedChargeProtectionLimit: Int? {
+        guard let snapshot else { return nil }
+        if let limit = snapshot.chargeLimit, limit < 100 { return limit }
+        return lastProtectionLimit < 100 ? lastProtectionLimit : nil
+    }
+
+    var canStartTimedCharge: Bool {
+        guard let snapshot else { return false }
+        return snapshot.mclSupported
+            && topUp == nil
+            && timedCharge == nil
+            && snapshot.percentage < 100
+            && timedChargeProtectionLimit != nil
+    }
+
+    /// 目前定時充滿 session 的即時計畫（等待期間 / 已解除後都可用）。
+    var timedChargePlan: TimedChargePlan? {
+        guard let session = timedCharge, let snapshot else { return nil }
+        return TimedChargePlanner.plan(session: session, snapshot: snapshot, estimate: chargeEstimate)
+    }
+
+    /// 尚未排程時，用目前電量與學習模型預覽指定目標時間的計畫。
+    func timedChargePreview(target: Date, bufferMinutes: Int) -> TimedChargePlan? {
+        guard let snapshot, let protectionLimit = timedChargeProtectionLimit else { return nil }
+        return TimedChargePlanner.plan(target: target,
+                                       bufferMinutes: bufferMinutes,
+                                       protectionLimit: protectionLimit,
+                                       currentPercentage: snapshot.percentage,
+                                       externalConnected: snapshot.externalConnected,
+                                       estimate: chargeEstimate)
+    }
+
+    func nextTimedChargeTarget(hour: Int, minute: Int) -> Date {
+        TimedChargePlanner.nextTarget(hour: hour, minute: minute)
     }
 
     var activeScheduleRule: ScheduleRule? {
@@ -144,6 +205,7 @@ final class AppModel: ObservableObject {
                 topUp = nil
                 TopUpSession.clear()
             }
+            cancelTimedChargeForManualOverride()
         }
 
         isApplyingLimit = true
@@ -157,6 +219,11 @@ final class AppModel: ObservableObject {
         guard !isApplyingLimit else { return }
         lastManualLimitChangeAt = Date()
         lastScheduleStateKey = nil
+        if topUp != nil {
+            topUp = nil
+            TopUpSession.clear()
+        }
+        cancelTimedChargeForManualOverride()
         isApplyingLimit = true
         let outcome = await controller.temporarilyDisable()
         isApplyingLimit = false
@@ -170,6 +237,13 @@ final class AppModel: ObservableObject {
     func dismissControlMessage() {
         messageTask?.cancel()
         controlMessage = nil
+    }
+
+    /// 使用者手動改上限時，取消進行中的定時充滿（避免和手動選擇互相覆寫）。
+    private func cancelTimedChargeForManualOverride() {
+        guard timedCharge != nil else { return }
+        timedCharge = nil
+        TimedChargeSession.clear()
     }
 
     // MARK: - 排程
@@ -209,8 +283,13 @@ final class AppModel: ObservableObject {
     // MARK: - 出發前充滿
 
     func startTopUp(deadline: Date) async {
+        guard !isApplyingLimit else { return }
         guard let snapshot, snapshot.mclSupported else {
             showMessage("此系統不支援原生充電上限，無法使用出發前充滿。", isError: true)
+            return
+        }
+        guard timedCharge == nil else {
+            showMessage("定時充滿進行中，請先取消定時充滿。", isError: true)
             return
         }
         guard topUp == nil else { return }
@@ -241,6 +320,92 @@ final class AppModel: ObservableObject {
         TopUpSession.clear()
         let outcome = await controller.applyLimit(session.previousLimit, kind: .topUpExpired)
         finish(outcome)
+    }
+
+    // MARK: - 定時充滿
+
+    /// 建立定時充滿：等待期間維持保護上限，到計算出的解除時間才放行到 100%，
+    /// 充滿 100% 後立刻恢復保護上限；若目標時間到仍未滿，最多再寬限 20 分鐘。
+    func startTimedCharge(target: Date, bufferMinutes: Int = TimedChargeSession.defaultBufferMinutes) async {
+        guard !isApplyingLimit else { return }
+        guard let snapshot, snapshot.mclSupported else {
+            showMessage("此系統不支援原生充電上限，無法使用定時充滿。", isError: true)
+            return
+        }
+        guard timedCharge == nil else { return }
+        guard topUp == nil else {
+            showMessage("出發前充滿進行中，請先取消或等待結束。", isError: true)
+            return
+        }
+        let now = Date()
+        guard target > now else {
+            showMessage("目標時間必須晚於現在。", isError: true)
+            return
+        }
+        guard snapshot.percentage < 100 else {
+            showMessage("電池已充滿 100%，不需要定時充滿。", isError: false)
+            return
+        }
+        guard let previousLimit = timedChargeProtectionLimit else {
+            showMessage("目前沒有可用的保護上限；請先設定 80–95% 的上限。", isError: true)
+            return
+        }
+
+        let clampedBuffer = max(0, bufferMinutes)
+        let session = TimedChargeSession(target: target,
+                                         previousLimit: previousLimit,
+                                         createdAt: now,
+                                         bufferMinutes: clampedBuffer)
+        timedCharge = session
+        session.save()
+
+        let plan = TimedChargePlanner.plan(target: target,
+                                           bufferMinutes: clampedBuffer,
+                                           protectionLimit: previousLimit,
+                                           currentPercentage: snapshot.percentage,
+                                           externalConnected: snapshot.externalConnected,
+                                           estimate: chargeEstimate,
+                                           now: now)
+        // 立刻評估：若解除時間已到（目標很近或時間不足）直接解除；否則在等待期間維持保護上限。
+        await evaluateAutomation()
+        if let active = timedCharge, active.releasedAt == nil {
+            let targetText = Self.timedFormatter.string(from: target)
+            let releaseText = Self.timeOfDayFormatter.string(from: plan.releaseLimitAt)
+            showMessage("已排程定時充滿：目標 \(targetText)；預計 \(releaseText) 解除上限，等待期間維持 \(previousLimit)%。",
+                        isError: false)
+        }
+    }
+
+    func cancelTimedCharge() async {
+        guard let session = timedCharge, !isApplyingLimit else { return }
+
+        let needsRestore: Bool
+        if session.releasedAt != nil {
+            needsRestore = true
+        } else if let snapshot = snapshot {
+            needsRestore = snapshot.chargeLimit != session.previousLimit || snapshot.mclTemporarilyDisabled
+        } else {
+            needsRestore = false
+        }
+
+        if needsRestore {
+            isApplyingLimit = true
+            let outcome = await controller.applyLimit(session.previousLimit, kind: .timedChargeExpired)
+            isApplyingLimit = false
+            if outcome.success {
+                if timedCharge == session {
+                    timedCharge = nil
+                    TimedChargeSession.clear()
+                }
+                finish(copyOutcome(outcome, message: "已取消定時充滿，已恢復 \(session.previousLimit)% 上限。"))
+            } else {
+                finish(outcome)
+            }
+        } else {
+            timedCharge = nil
+            TimedChargeSession.clear()
+            showMessage("已取消定時充滿。", isError: false)
+        }
     }
 
     // MARK: - 登入項目 / 導覽
@@ -284,9 +449,14 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func releaseAllControls() async -> ChargeControlOutcome? {
+        guard !isApplyingLimit else { return nil }
         if topUp != nil {
             topUp = nil
             TopUpSession.clear()
+        }
+        if timedCharge != nil {
+            timedCharge = nil
+            TimedChargeSession.clear()
         }
         if schedule.enabled {
             var updated = schedule
@@ -298,7 +468,7 @@ final class AppModel: ObservableObject {
         }
         let outcome = await applyLimit(100, kind: .restoreDefault)
         if outcome?.success == true {
-            showMessage("已解除所有充電控制：上限 100%、排程停用、出發前充滿與每週自動充滿已取消。", isError: false)
+            showMessage("已解除所有充電控制：上限 100%、排程停用、出發前充滿、定時充滿與每週自動充滿已取消。", isError: false)
         }
         return outcome
     }
@@ -315,6 +485,8 @@ final class AppModel: ObservableObject {
                              samples: store.samples(since: since, limit: 500_000),
                              schedule: schedule,
                              topUp: topUp,
+                             timedCharge: timedCharge,
+                             chargeEstimate: chargeEstimate,
                              calibration: calibrationPlan)
     }
 
@@ -331,7 +503,8 @@ final class AppModel: ObservableObject {
         switch kind {
         case .setLimit, .restoreDefault, .reapplyLimit, .temporarilyDisable:
             return true
-        case .schedule, .topUp, .topUpExpired:
+        case .schedule, .topUp, .topUpExpired,
+             .timedChargeHold, .timedCharge, .timedChargeComplete, .timedChargeExpired:
             return false
         }
     }
@@ -351,6 +524,7 @@ final class AppModel: ObservableObject {
         refresh()
         recordChargeOverrideIfNeeded()
         recordPowerTransitionIfNeeded()
+        ensureProtectionLimitEnforcedIfNeeded()
 
         if tickCount % 10 == 0 {
             if let snapshot { store.insert(snapshot) }
@@ -361,6 +535,10 @@ final class AppModel: ObservableObject {
         }
         if tickCount % 30 == 0 {
             Task { await evaluateAutomation() }
+        }
+        // 學習模型變動緩慢：每 30 分鐘重算一次；充滿 100% 時會立即重算。
+        if tickCount % 1800 == 0 {
+            refreshChargeEstimate()
         }
     }
 
@@ -381,6 +559,12 @@ final class AppModel: ObservableObject {
         if let last = lastFullChargeAt, now.timeIntervalSince(last) < 3_600 { return }
         lastFullChargeAt = now
         defaults.set(now.timeIntervalSince1970, forKey: Self.lastFullChargeKey)
+        // 剛完成一次充滿：重新學習兩段充電時間。
+        refreshChargeEstimate()
+    }
+
+    private func refreshChargeEstimate() {
+        chargeEstimate = store.chargeTimeEstimate()
     }
 
     private func refreshHistorySummary() {
@@ -389,37 +573,113 @@ final class AppModel: ObservableObject {
         dataSampleCount = store.sampleCount(since: since)
     }
 
+    /// 只有「系統校正」造成的覆寫才寫事件 / 發通知；使用者自己「暫時解除上限」不算。
     private func recordChargeOverrideIfNeeded() {
         guard let snapshot else { return }
-        let overridden = snapshot.isChargeLimitOverridden
+        let now = Date()
+        let detectorState = overrideDetector.evaluate(snapshot: snapshot, now: now)
+        lastOverrideDetectorState = detectorState
+        let overridden: Bool
+        switch detectorState {
+        case .active:
+            overridden = true
+        case .inactive:
+            overridden = false
+        case .pending:
+            // 觀察期（行為型判定）維持先前的判定，避免校正中重啟或短暫抖動造成誤判結束。
+            overridden = previousChargeOverride ?? (calibrationStartedAt != nil)
+        }
         if previousChargeOverride == nil {
             // 啟動時只記錄狀態，不重複寫事件 / 通知；後續的變化才記錄。
             previousChargeOverride = overridden
+            isSystemOverrideActive = overridden
+            if overridden {
+                aboveLimitReapplyHandledForLimit = nil
+                if calibrationStartedAt == nil {
+                    calibrationStartedAt = now
+                }
+            } else if calibrationStartedAt != nil {
+                // 上次執行期間開始的校正，已在 App 關閉時結束：補記「校正結束」，不重發通知。
+                calibrationStartedAt = nil
+                aboveLimitReapplyHandledForLimit = nil
+                lastAutoReapplyAt = nil
+                logSystemOverrideEnded(snapshot, notify: false)
+            }
             return
         }
-        guard previousChargeOverride != overridden else { return }
+        guard previousChargeOverride != overridden else {
+            isSystemOverrideActive = overridden
+            if overridden { aboveLimitReapplyHandledForLimit = nil }
+            return
+        }
         previousChargeOverride = overridden
+        isSystemOverrideActive = overridden
         if overridden {
-            logSystemOverride(snapshot)
+            aboveLimitReapplyHandledForLimit = nil
+            // 啟動後才偵測到的行為型覆寫（首次判定為 active）也要記錄；若 SQLite 已有未結束的校正事件則沿用原本開始時間。
+            if calibrationStartedAt == nil {
+                calibrationStartedAt = now
+                logSystemOverride(snapshot)
+            }
         } else {
+            calibrationStartedAt = nil
+            aboveLimitReapplyHandledForLimit = nil
+            lastAutoReapplyAt = nil
             logSystemOverrideEnded(snapshot)
+        }
+    }
+
+    /// 當保護上限生效中（< 100、未暫時解除）但電量仍高於上限時，主動重新套用一次上限。
+    /// macOS 在校正（mitigation）期間會暫停 SOC limit policy，結束後可能仍維持停用狀態；
+    /// 重新寫入可讓系統恢復「高於上限時自動放電回上限」的行為（例如 100% → 80%）。
+    private func ensureProtectionLimitEnforcedIfNeeded() {
+        guard let snapshot else { return }
+        let now = Date()
+        guard snapshot.mclSupported, !snapshot.mclTemporarilyDisabled,
+              let limit = snapshot.chargeLimit, limit < 100,
+              !isSystemOverrideActive, lastOverrideDetectorState == .inactive,
+              topUp == nil, timedCharge == nil else { return }
+        guard snapshot.percentage > limit else {
+            if aboveLimitReapplyHandledForLimit == limit {
+                aboveLimitReapplyHandledForLimit = nil
+            }
+            return
+        }
+        guard aboveLimitReapplyHandledForLimit != limit, !isApplyingLimit else { return }
+        if let last = lastAutoReapplyAt, now.timeIntervalSince(last) < 300 { return }
+        lastAutoReapplyAt = now
+        isApplyingLimit = true
+        Task { [weak self] in
+            guard let self else { return }
+            let outcome = await self.controller.applyLimit(limit, kind: .reapplyLimit)
+            self.isApplyingLimit = false
+            if outcome.success {
+                self.aboveLimitReapplyHandledForLimit = limit
+            }
+            self.finish(outcome)
         }
     }
 
     private func logSystemOverride(_ snapshot: BatterySnapshot) {
         let configured = snapshot.chargeLimit ?? 0
         let effective = snapshot.effectiveChargeLimit ?? 100
+        let message: String
+        if effective > configured {
+            message = "macOS 電池校正中，暫時忽略 \(configured)% 上限（有效上限 \(effective)%）。"
+        } else {
+            message = "macOS 電池校正中，已暫停 \(configured)% 上限政策（目前電量 \(snapshot.percentage)%）。"
+        }
         store.insertChargeEvent(kind: "system_override",
                                 fromLimit: configured,
-                                toLimit: effective,
+                                toLimit: effective > configured ? effective : snapshot.percentage,
                                 success: true,
-                                message: "macOS 電池校正中，暫時忽略 \(configured)% 上限（有效上限 \(effective)%）。")
+                                message: message)
         events = store.recentChargeEvents()
         notifications.notify(title: "Ampera｜macOS 電池校正中",
-                             body: "系統暫時忽略 \(configured)% 上限，完成校正後會恢復；若要立刻停止充電，請拔掉電源。")
+                             body: "系統暫時暫停 \(configured)% 上限，校正完成後 Ampera 會自動重新套用；若要立刻停止充電，請拔掉電源。")
     }
 
-    private func logSystemOverrideEnded(_ snapshot: BatterySnapshot) {
+    private func logSystemOverrideEnded(_ snapshot: BatterySnapshot, notify: Bool = true) {
         let limitText = snapshot.chargeLimit.map { "\($0)%" } ?? "—"
         store.insertChargeEvent(kind: "system_override_ended",
                                 fromLimit: nil,
@@ -427,7 +687,9 @@ final class AppModel: ObservableObject {
                                 success: true,
                                 message: "macOS 電池校正結束，充電上限恢復為 \(limitText)。")
         events = store.recentChargeEvents()
-        notifications.notify(title: "Ampera｜電池校正結束", body: "充電上限已恢復為 \(limitText)。")
+        if notify {
+            notifications.notify(title: "Ampera｜電池校正結束", body: "充電上限已恢復為 \(limitText)。")
+        }
     }
 
     private func recordPowerTransitionIfNeeded() {
@@ -446,6 +708,12 @@ final class AppModel: ObservableObject {
         guard !isEvaluatingAutomation, !isApplyingLimit else { return }
         isEvaluatingAutomation = true
         defer { isEvaluatingAutomation = false }
+
+        // 0) 定時充滿：等待期間維持保護上限、到時解除、充滿後恢復；期間不讓排程或校準充滿介入。
+        if timedCharge != nil {
+            await evaluateTimedCharge()
+            return
+        }
 
         // 1) 出發前充滿到期 / 已充滿 → 恢復原上限
         if let session = topUp {
@@ -490,6 +758,118 @@ final class AppModel: ObservableObject {
         let outcome = await controller.applyLimit(desired, kind: .schedule)
         lastScheduleStateKey = key
         finish(outcome)
+    }
+
+    // MARK: - 定時充滿評估
+
+    private func evaluateTimedCharge() async {
+        guard let snapshot, let currentSession = timedCharge else { return }
+        let now = Date()
+        var session = currentSession
+
+        if session.releasedAt == nil {
+            if snapshot.percentage >= 100 {
+                await completeTimedCharge(session, kind: .timedChargeComplete, reason: "已充滿 100%")
+                return
+            }
+            if now >= session.target {
+                await completeTimedCharge(session, kind: .timedChargeExpired, reason: "已達目標時間但尚未充滿")
+                return
+            }
+            let plan = TimedChargePlanner.plan(session: session, snapshot: snapshot, estimate: chargeEstimate, now: now)
+            if now >= plan.releaseLimitAt {
+                isApplyingLimit = true
+                let outcome = await controller.applyLimit(100, kind: .timedCharge)
+                isApplyingLimit = false
+                if outcome.success {
+                    guard timedCharge == session else { return }
+                    // 先解除成功才標記 releasedAt；若在寫入前 App 結束，下次啟動會重新評估並補做。
+                    session.releasedAt = now
+                    timedCharge = session
+                    session.save()
+                    let targetText = Self.timedFormatter.string(from: session.target)
+                    let message: String
+                    if snapshot.externalConnected {
+                        message = "定時充滿開始：已解除上限，目標 \(targetText) 充滿 100%。"
+                    } else {
+                        message = "定時充滿已到時間並解除上限；目前未接電源，請接上電源開始充電（目標 \(targetText)）。"
+                    }
+                    finish(copyOutcome(outcome, message: message))
+                } else {
+                    timedCharge = nil
+                    TimedChargeSession.clear()
+                    finish(outcome)
+                }
+                return
+            }
+            // 等待期間：若目前上限不是保護上限（或已被暫時解除），維持保護上限。
+            if snapshot.chargeLimit != session.previousLimit || snapshot.mclTemporarilyDisabled {
+                isApplyingLimit = true
+                let outcome = await controller.applyLimit(session.previousLimit, kind: .timedChargeHold)
+                isApplyingLimit = false
+                if !outcome.success {
+                    // 無法維持保護上限（例如系統拒絕寫入）：取消排程，避免等待期間提前充到 100%。
+                    if timedCharge == session {
+                        timedCharge = nil
+                        TimedChargeSession.clear()
+                    }
+                }
+                finish(outcome)
+            }
+            return
+        }
+
+        // 已解除上限：等電池到 100%，或目標時間到（最多寬限 20 分鐘）。
+        if snapshot.percentage >= 100 {
+            await completeTimedCharge(session, kind: .timedChargeComplete, reason: "已充滿 100%")
+            return
+        }
+        let graceDeadline = session.target.addingTimeInterval(TimedChargeSession.graceInterval)
+        if now >= session.target {
+            if now >= graceDeadline || !snapshot.externalConnected {
+                // 已過寬限或拔電：直接結束，不再發「未達標、會繼續充」的過時通知。
+                await completeTimedCharge(session, kind: .timedChargeExpired, reason: "已達目標時間且未充滿")
+                return
+            }
+            if !session.notifiedTarget {
+                session.notifiedTarget = true
+                timedCharge = session
+                session.save()
+                let targetText = Self.timeOfDayFormatter.string(from: session.target)
+                let graceText = Self.timeOfDayFormatter.string(from: graceDeadline)
+                let message = "定時充滿已到目標時間（\(targetText)），目前 \(snapshot.percentage)%，尚未充滿；會繼續充到 100%，最晚 \(graceText) 恢復 \(session.previousLimit)%。"
+                showMessage(message, isError: false)
+                notifications.notify(title: "Ampera｜定時充滿未達標", body: message)
+            }
+        }
+    }
+
+    private func completeTimedCharge(_ session: TimedChargeSession, kind: ChargeChangeKind, reason: String) async {
+        isApplyingLimit = true
+        let outcome = await controller.applyLimit(session.previousLimit, kind: kind)
+        isApplyingLimit = false
+        if outcome.success {
+            if timedCharge == session {
+                timedCharge = nil
+                TimedChargeSession.clear()
+            }
+            let message: String
+            if kind == .timedChargeComplete {
+                message = "定時充滿完成：已達 100%，已恢復 \(session.previousLimit)% 上限。"
+            } else {
+                message = "定時充滿結束（\(reason)）：已恢復 \(session.previousLimit)% 上限。"
+            }
+            finish(copyOutcome(outcome, message: message))
+            refreshChargeEstimate()
+        } else {
+            finish(outcome)
+        }
+    }
+
+    private func copyOutcome(_ outcome: ChargeControlOutcome, message: String) -> ChargeControlOutcome {
+        ChargeControlOutcome(kind: outcome.kind, success: outcome.success, fromLimit: outcome.fromLimit,
+                             targetLimit: outcome.targetLimit, verifiedLimit: outcome.verifiedLimit,
+                             message: message, detail: outcome.detail, timestamp: outcome.timestamp)
     }
 
     /// macOS 校正時機不可控；這裡只在使用者設定的時間主動安排一次充滿（或提醒）。
@@ -600,6 +980,19 @@ final class AppModel: ObservableObject {
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
+        return formatter
+    }()
+
+    private static let timeOfDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let timedFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd（EEE）HH:mm"
+        formatter.locale = Locale(identifier: "zh_TW")
         return formatter
     }()
 }

@@ -313,3 +313,6 @@
   - DMG 打包（scripts/make-dmg.sh）；匯出 JSON 加入 calibration_plan；PDF 頁尾版本更新。
   - 驗收：release 建置成功；--self-check 的 sqlite / schedule / calibration 全部 passed；preview 18 張 light/dark 版面檢查；DMG 可掛載；登入項目註冊 / 取消測試後還原。
 - 下一步：安裝到 /Applications 實際使用，收集排程與每週充滿回饋。
+- **M5 已完成（2026-12-16，0.5.0 Build 6）**：定時充滿（依近 60 天歷史學習低於 80% 速率與 80%→100% 時間，指定目標時間與緩衝後反推最晚開始充電／解除上限時間；等待期間維持保護上限，充滿 100% 立刻恢復，目標後最多寬限 20 分）；UI 卡片與設定 sheet、4 種事件、選單列快捷、`--charge-estimate`、self-check 新檢查、JSON 匯出、DMG 與文件。驗收證據見 docs/STATUS.md。
+- **M5.1 已完成（2026-12-16，0.5.1 Build 7）**：電池校正（mitigation）行為型偵測（電量高於上限仍充電 60 秒）、校正結束／拔電後自動重新套用保護上限、校正文案與 `--dump`／`--self-check` 更新。根因與驗證見 docs/STATUS.md。
+- **M5.2 已完成（2026-12-17，0.5.2 Build 8）**：選單列由 SwiftUI `MenuBarExtra(.menu)` 改為原生 AppKit `NSStatusItem` + `NSMenu`，修正每秒更新導致「設定充電上限」等子選單閃一下就消失；加入 MIT 授權並公開發布原始碼與 DMG。

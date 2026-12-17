@@ -25,7 +25,7 @@
 
 - 建議目錄：~/Documents/MyProjects/ampera
 - repo 名稱：ampera（GitHub 可用 ampera-mac）
-- Bundle ID：com.cengyoulun.ampera（或 com.darrentseng.ampera）
+- Bundle ID：com.cengyoulun.ampera（若要對外發布，可改為 com.darrentseng.ampera）
 
 ## 改名方式
 

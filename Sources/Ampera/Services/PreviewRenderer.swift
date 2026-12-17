@@ -29,19 +29,53 @@ enum PreviewRenderer {
                                                  weekday: 1,
                                                  minutes: 21 * 60,
                                                  durationMinutes: 180)
-        let model = AppModel(previewSnapshot: BatterySnapshot.preview,
-                             previewHistory: HistoryPoint.preview,
-                             previewEvents: ChargeEvent.preview,
-                             previewDailyStats: DailyBatteryStat.previewWeek,
-                             previewSchedule: previewSchedule,
-                             previewTopUp: previewTopUp,
-                             previewCalibrationPlan: previewCalibration)
+        let previewEstimate = ChargeTimeEstimate(below80MinutesPerPercent: 1.46,
+                                                 below80SampleCount: 3,
+                                                 minutes80To100: 67,
+                                                 from80To100SampleCount: 1)
+        let now = Date()
+        let previewTimedWaiting = TimedChargeSession(target: now.addingTimeInterval(3 * 3_600),
+                                                     previousLimit: 80,
+                                                     createdAt: now,
+                                                     releasedAt: nil,
+                                                     bufferMinutes: TimedChargeSession.defaultBufferMinutes)
+        let previewTimedCharging = TimedChargeSession(target: now.addingTimeInterval(65 * 60),
+                                                      previousLimit: 80,
+                                                      createdAt: now.addingTimeInterval(-20 * 60),
+                                                      releasedAt: now.addingTimeInterval(-10 * 60),
+                                                      bufferMinutes: TimedChargeSession.defaultBufferMinutes)
+
+        func makeModel(_ timed: TimedChargeSession?) -> AppModel {
+            AppModel(previewSnapshot: BatterySnapshot.preview,
+                     previewHistory: HistoryPoint.preview,
+                     previewEvents: ChargeEvent.preview,
+                     previewDailyStats: DailyBatteryStat.previewWeek,
+                     previewSchedule: previewSchedule,
+                     // 定時充滿與出發前充滿在真實 App 互斥；預覽 active 定時充滿時不顯示同時進行的出發前充滿。
+                     previewTopUp: timed == nil ? previewTopUp : nil,
+                     previewTimedCharge: timed,
+                     previewChargeEstimate: previewEstimate,
+                     previewCalibrationPlan: previewCalibration)
+        }
+        let model = makeModel(nil)
+        let waitingModel = makeModel(previewTimedWaiting)
+        let chargingModel = makeModel(previewTimedCharging)
+        let sheetModel = AppModel(previewSnapshot: BatterySnapshot.preview,
+                                  previewHistory: HistoryPoint.preview,
+                                  previewEvents: ChargeEvent.preview,
+                                  previewDailyStats: DailyBatteryStat.previewWeek,
+                                  previewSchedule: previewSchedule,
+                                  previewTopUp: nil,
+                                  previewTimedCharge: nil,
+                                  previewChargeEstimate: previewEstimate,
+                                  previewCalibrationPlan: previewCalibration)
         let glass = SystemGlassAppearance()
         glass.forceOpaquePreview = true
 
+        let protectionSize = CGSize(width: 1024, height: 1720)
         let pages: [(String, AnyView, CGSize)] = [
             ("overview", AnyView(OverviewView(selection: .constant("overview"))), CGSize(width: 1024, height: 820)),
-            ("protection", AnyView(ChargeProtectionView()), CGSize(width: 1024, height: 1340)),
+            ("protection", AnyView(ChargeProtectionView()), protectionSize),
             ("schedule", AnyView(ScheduleView()), CGSize(width: 1024, height: 900)),
             ("history", AnyView(HistoryView()), CGSize(width: 1024, height: 1400)),
             ("health", AnyView(HealthView()), CGSize(width: 1024, height: 620)),
@@ -56,6 +90,15 @@ enum PreviewRenderer {
                 renderWindow(view, model: model, glass: glass, size: size, dark: dark,
                              name: "\(name)-\(dark ? "dark" : "light").png", directory: directory)
             }
+            renderWindow(AnyView(ChargeProtectionView()), model: waitingModel, glass: glass,
+                         size: protectionSize, dark: dark,
+                         name: "protection-timed-\(dark ? "dark" : "light").png", directory: directory)
+            renderWindow(AnyView(ChargeProtectionView()), model: chargingModel, glass: glass,
+                         size: protectionSize, dark: dark,
+                         name: "protection-timed-charging-\(dark ? "dark" : "light").png", directory: directory)
+            renderWindow(AnyView(TimedChargeSheet { _, _ in }), model: sheetModel, glass: glass,
+                         size: CGSize(width: 520, height: 760), dark: dark,
+                         name: "timed-charge-sheet-\(dark ? "dark" : "light").png", directory: directory)
         }
     }
 

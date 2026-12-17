@@ -27,10 +27,13 @@ struct ChargeProtectionView: View {
                         unsupportedBanner
                     }
                     hero(snapshot)
-                    if snapshot.isChargeLimitOverridden,
-                       let effective = snapshot.effectiveChargeLimit,
+                    if model.isSystemOverrideActive,
                        let configured = snapshot.chargeLimit {
-                        ChargeOverrideBanner(configuredLimit: configured, effectiveLimit: effective)
+                        ChargeOverrideBanner(configuredLimit: configured,
+                                             effectiveLimit: snapshot.effectiveChargeLimit,
+                                             percentage: snapshot.percentage,
+                                             externalConnected: snapshot.externalConnected,
+                                             startedAt: model.calibrationStartedAt)
                     }
                     if let message = model.controlMessage {
                         messageBanner(message)
@@ -38,6 +41,7 @@ struct ChargeProtectionView: View {
                     limitPanel(snapshot)
                     actionRow(snapshot)
                     topUpCard(snapshot)
+                    TimedChargeCard(snapshot: snapshot)
                     calibrationCard(snapshot)
                     historyCard
                     safetyCard(snapshot)
@@ -385,11 +389,21 @@ struct ChargeProtectionView: View {
                 .controlSize(.small)
             }
 
-            if snapshot.isChargeLimitOverridden {
-                Text("目前校正進行中：若想立刻停止充電，請拔掉電源；完成後上限會自動恢復。")
-                    .font(.caption2)
-                    .foregroundStyle(Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            if model.isSystemOverrideActive {
+                let durationSuffix = CalibrationText.duration(since: model.calibrationStartedAt)
+                    .map { "（已持續 \($0)）" } ?? ""
+                let restore = snapshot.chargeLimit.map { "\($0)%" } ?? "原本上限"
+                if snapshot.percentage >= 100 {
+                    Text("校正進行中，電池已充滿\(durationSuffix)。校正期間 macOS 會暫停 \(restore) 上限，接電時會維持在 100%；完成後 Ampera 會自動重新套用上限並放電回 \(restore)。想立刻停止充電請拔掉電源。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("目前校正進行中\(durationSuffix)：系統暫停 \(restore) 上限；若想立刻停止充電，請拔掉電源。完成後 Ampera 會自動重新套用上限。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(18)
@@ -539,6 +553,10 @@ struct ChargeProtectionView: View {
         case "system_override_ended": return "電池校正結束"
         case "calibration_reminder": return "每週充滿提醒"
         case "calibration_auto": return "每週自動充滿"
+        case "timed_charge_hold": return "定時充滿等待"
+        case "timed_charge": return "定時充滿開始"
+        case "timed_charge_complete": return "定時充滿完成"
+        case "timed_charge_expired": return "定時充滿結束"
         default: return event.kindTitle
         }
     }

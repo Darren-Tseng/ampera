@@ -49,6 +49,10 @@ struct ChargeEvent: Identifiable, Sendable {
         case "system_override_ended": return "校正結束"
         case "calibration_reminder": return "每週充滿提醒"
         case "calibration_auto": return "每週自動充滿"
+        case "timed_charge_hold": return "定時充滿等待"
+        case "timed_charge": return "定時充滿開始"
+        case "timed_charge_complete": return "定時充滿完成"
+        case "timed_charge_expired": return "定時充滿結束"
         default: return kind
         }
     }
@@ -143,6 +147,22 @@ final class HistoryStore {
         return events
     }
 
+    /// 最近一次「尚未結束」的系統校正開始時間；App 重啟後可沿用原本的開始時間。
+    func latestSystemOverrideStart() -> Date? {
+        guard let db else { return nil }
+        let sql = """
+        SELECT ts FROM charge_events
+        WHERE kind = 'system_override'
+          AND id > COALESCE((SELECT MAX(id) FROM charge_events WHERE kind = 'system_override_ended'), 0)
+        ORDER BY id DESC LIMIT 1;
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
+    }
+
     func dailyStats(since date: Date) -> [DailyBatteryStat] {
         guard let db else { return [] }
         var statement: OpaquePointer?
@@ -213,5 +233,12 @@ final class HistoryStore {
             points.append(HistoryPoint(timestamp: timestamp, percentage: percentage, temperature: temperature, powerWatts: power))
         }
         return points
+    }
+
+    /// 依最近 `lookbackDays` 天的歷史樣本學習兩段充電時間（低於 80% 速率、80% → 100% 時間）。
+    /// 唯讀，不更動系統設定。
+    func chargeTimeEstimate(lookbackDays: Int = ChargeTimeLearner.lookbackDays, now: Date = Date()) -> ChargeTimeEstimate {
+        let since = now.addingTimeInterval(-Double(lookbackDays) * 86_400)
+        return ChargeTimeLearner.learn(samples: samples(since: since, limit: 1_000_000))
     }
 }
