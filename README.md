@@ -2,6 +2,15 @@
 
 > macOS 充電保護 + 電池診斷儀表板（個人專案）
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+    <img src="docs/images/overview-light.png" width="960" alt="Ampera 總覽介面：目前電量 82%、原生充電上限 80%，以及電池溫度、功率、電壓、電流、循環次數、健康度與電源轉接器資訊。">
+  </picture>
+</p>
+
+<p align="center"><sub><b>Ampera 總覽</b>：電量、原生充電上限與電池診斷，一眼掌握電池狀態。</sub></p>
+
 **狀態：0.5.2（Build 8，首個公開發布，MIT 授權）；含 Liquid Glass、Onboarding、登入時啟動、定時充滿、每週校準充滿、排程、出發前充滿、歷史與匯出，並可打包成 DMG。0.5.0 新增依歷史充電資料學習兩段充電時間的「定時充滿」，指定外出時間後自動對準 100% 充滿，充滿後立刻恢復保護上限；0.5.1 修正 macOS 電池校正（mitigation）期間上限被暫停卻未偵測、以及校正結束後未自動重新套用上限的問題；0.5.2 將選單列改為原生 AppKit `NSStatusItem` / `NSMenu`，修正每秒更新時有箭頭的子選單（設定充電上限等）閃一下就消失。**
 
 ## 這是什麼
@@ -15,6 +24,37 @@
 - **系統整合**：登入時自動啟動、首次啟動導覽、設定頁、選單列常駐、DMG 打包。
 - **歷史與匯出**：7 / 30 天趨勢、事件時間軸、CSV / JSON / 一頁式 PDF 健檢報告。
 - **Liquid Glass**：macOS 26+ 原生玻璃，跟隨系統透明度 / 對比 / 動態 / 著色設定；舊系統自動退回材質。
+
+## 產品預覽
+
+<table width="100%">
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/charging-protection.png" width="350" alt="Ampera 充電保護頁：目前上限 80%，可選擇 80、85、90、95 或 100%，並檢視出發前充滿、定時充滿、電池校正助手與最近變更。">
+      <br><br>
+      <sub><b>充電保護</b>：以 macOS 原生上限在 80 / 85 / 90 / 95 / 100% 間選擇，可暫時解除或回復 100%；下方集中顯示出發前充滿、定時充滿、電池校正助手與最近變更。</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/history-trends.png" width="400" alt="Ampera 歷史與趨勢頁：7 天電池趨勢、每日電量區間、每日溫度、事件時間軸，以及 CSV、JSON、PDF 匯出按鈕。">
+      <br><br>
+      <sub><b>歷史與趨勢</b>：7 / 30 天電量區間與溫度趨勢、事件時間軸，並可將本機紀錄匯出為 CSV / JSON / PDF。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/timed-charge.png" width="320" alt="Ampera 設定定時充滿視窗：指定目標時間與緩衝分鐘數，即時預覽最晚開始充電、解除上限與預計充滿時間。">
+      <br><br>
+      <sub><b>定時充滿</b>：指定外出時間與緩衝分鐘數，App 依歷史充電時間預估最晚何時開始充電，對準 100% 充滿後立刻恢復保護上限。</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="docs/images/schedule.png" width="440" alt="Ampera 排程頁：可新增多條依星期與時間範圍切換充電上限的規則，並設定其他時間的預設上限。">
+      <br><br>
+      <sub><b>排程</b>：以星期與時間範圍設定多條充電上限規則，也支援跨午夜與其他時間的預設上限。</sub>
+    </td>
+  </tr>
+</table>
+
+<sub>以上畫面由 App 內建的預覽渲染器以離屏模式與示範資料產生；Liquid Glass 顯示效果與即時數據請以實際開啟 App 為準。</sub>
 
 ## 目標機（已實測）
 
