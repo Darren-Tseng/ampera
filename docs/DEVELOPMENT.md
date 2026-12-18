@@ -1,0 +1,124 @@
+# 技術與開發指南
+
+> 給開發者、貢獻者與驗收者的 Ampera 技術文件。一般使用、下載安裝與重要提醒請先看 [README](../README.md)。
+
+## 開發環境
+
+- 需求：macOS 14+、Xcode 27 / Swift 6.4（本專案實測環境）。
+- 不需要 root、不需要關 SIP、不需要安裝 helper。
+- 技術棧：Swift、SwiftUI、AppKit、Swift Charts、SQLite、IOKit 與 PowerUI 原生充電上限。
+
+## 建置與執行
+
+```bash
+git clone https://github.com/Darren-Tseng/ampera.git
+cd ampera
+bash scripts/build-app.sh
+open build/Ampera.app
+```
+
+### 打包 DMG
+
+```bash
+bash scripts/make-dmg.sh      # 產生 build/Ampera-0.5.2.dmg
+```
+
+安裝時把 Ampera 拖到 /Applications。**「登入時自動啟動」需要 App 位於 /Applications 且簽章有效**；直接從 build 目錄執行時，系統可能拒絕註冊登入項目。
+
+### App Icon
+
+App Icon 由程式繪製、可重現產生（藍綠漸層 + 電池 + 閃電）：
+
+```bash
+bash scripts/make-icon.sh      # 產生 Resources/AppIcon.icns
+```
+
+`scripts/build-app.sh` 會自動把 icon 放進 App bundle。
+
+### 指令列（驗收 / 除錯用）
+
+```bash
+.build/release/Ampera --dump            # 電池即時資料 JSON（唯讀）
+.build/release/Ampera --mcl-status      # 原生充電上限狀態（含有效上限 / 是否被校正覆寫）
+.build/release/Ampera --set-limit 80    # 設定上限（會先驗證再回讀；會改變系統設定）
+.build/release/Ampera --temporarily-disable  # 暫時解除上限
+.build/release/Ampera --restore-limit   # 回復 100%
+.build/release/Ampera --self-check      # SQLite + 排程 + 每週充滿 + 充電學習 + 定時充滿邏輯自我檢查（不碰系統設定）
+.build/release/Ampera --charge-estimate # 依近 60 天歷史資料輸出兩段充電時間估計 JSON（唯讀）
+.build/release/Ampera --export-demo DIR # 用預覽資料輸出 CSV / JSON / PDF 範例
+.build/release/Ampera --render-preview DIR   # 離屏渲染各頁 PNG（開發用）
+```
+
+> 登入項目指令必須從 App bundle 內執行，系統才會指向正確的 App：
+> `/Applications/Ampera.app/Contents/MacOS/Ampera --login-item-status`（或 `--login-item-enable` / `--login-item-disable` / `--login-item-test`）
+>
+> 注意：`--set-limit` / `--temporarily-disable` 會直接寫入 macOS 原生充電上限，請在了解影響後使用。
+
+### README 產品圖片
+
+`docs/images/` 的截圖由 `--render-preview` 離屏渲染後裁去多餘留白、轉為 RGB PNG 產生；畫面使用預覽資料，且離屏渲染無法合成 Liquid Glass，因此呈現的是材質版本。需要更新圖片時，先以最新版建置執行 `--render-preview`，再替換對應檔案。
+
+## 技術架構
+
+### 技術重點
+
+- 資料來源：IOKit AppleSmartBattery、IOKit AppleSMC（唯讀）、PowerUI 原生充電上限（私有 API）。
+- 無 root helper、無 daemon、無網路；所有資料只留在本機。
+- 私有 API 隔離在 Sources/CAmperaBridge；UI 只呼叫自家 ChargingController。
+- 每次上限變更都會回讀驗證，失敗會顯示原因並記錄。
+- 排程、出發前充滿、每週校準充滿、定時充滿由 App 端邏輯控制；App 未執行時不會觸發切換或解除上限（系統保留最後設定）。
+- 登入時啟動使用 SMAppService.mainApp；需要 App 在 /Applications 且簽章有效。
+
+### 目前實作細節（M5 / 0.5.2）
+
+- **選單列**：原生 AppKit 實作（`NSStatusItem` + `NSMenu`）；電量圖示與百分比、快速設定上限、暫時解除、恢復上限、回復 100%、出發前充滿、定時充滿；校正進行中會顯示警告。
+- **總覽**：Liquid Glass 主面板、六張即時資料卡、充電上限摘要、校正警告、轉接器資訊。
+- **充電保護**：上限選擇（玻璃膠囊）、暫時解除、回復 100%、出發前充滿、定時充滿、最近變更、安全說明、電池校正助手（距上次充滿、每週充滿設定、校正警告）。
+- **系統校正偵測與自動恢復**：除了 `chargeLimitTargetSoC` 欄位，也會從「上限生效中但電量高於上限仍充電」的行為偵測 macOS mitigation；校正結束或拔電後自動重新套用保護上限，接電時放電回上限。
+- **定時充滿**：依歷史學習「低於 80% → 80%」與「80% → 100%」兩段充電時間，指定外出時間後自動對準 100% 充滿；等待期間維持保護上限，到時才解除，充滿 100% 後立刻恢復；目標後最多寬限 20 分鐘。
+- **排程**：多條規則（星期 + 時間範圍 + 上限）、跨午夜、其他時間預設上限；每 30 秒檢查、自動切換並回讀驗證。
+- **每週校準充滿**：固定星期與時間，選擇「僅提醒」或「自動充滿」；自動模式會解除上限至 100%，到期或充滿後恢復，未接電源時只提醒。
+- **歷史**：7 / 30 天電量區間與溫度趨勢（Swift Charts）、事件時間軸、匯出 CSV / JSON / PDF；近 60 天充電段也用於學習兩段充電時間。
+- **設定**：登入時啟動、通知、排程、每週校準充滿、安全（一鍵解除所有控制）、關於與資料。
+- **Onboarding**：首次啟動引導設定初始上限與登入時啟動。
+- **紀錄**：每 10 秒寫入 SQLite；上限 / 排程 / 充滿 / 校正 / 插拔電事件寫入 charge_events。
+
+### Liquid Glass 設計
+
+- 玻璃只用於「浮動控制」：主面板、上限膠囊、主要按鈕；內容卡片維持材質，避免玻璃疊玻璃。
+- 跟隨 macOS 設定：減少透明度 → 材質 / 實色；提高對比 → 強化邊框；減少動態 → 關閉縮放與脈動；Liquid Glass 著色量 → 自動調整 tint 強度；深色 / 淺色與強調色皆使用語意色。
+- 詳細設計、適應矩陣與自動化流程見 [設計說明](DESIGN.md)。
+
+## 電池校正偵測的技術細節
+
+> 使用者在 [README](../README.md) 看到的是白話摘要；以下是完整技術說明。
+
+macOS 的 powerd 會定期做**電池校正（battery gauging）**：為了校正電量計與 QMax，它會暫時**暫停充電上限政策**，直接充到 100%。這段期間即使 App 顯示上限 80%，系統的「有效上限」仍可能是 100%——這不是 App 設定失效，而是系統行為。
+
+**第三方 App 無法指定、排程或關閉校正時機**（PowerUI 的強制上限 API 在校正期間也會被 powerd 忽略）。Ampera 的處理方式是：
+
+1. **偵測**：讀取有效上限（優先 `powerLogStatus.chargeLimitTargetSoC`，取不到才退回 `currentChargeLimit`），大於設定上限即視為系統覆寫；另外 2026-12-16 實測 powerd 的 battery gauging 會以 mitigation 暫停 SOC limit policy，但 `chargeLimitTargetSoC` 仍維持設定上限（80），因此也從行為偵測：上限生效中（<100、未暫時解除）、接電、電量已高於上限且仍在充電（或 100% 時仍有微量充電）持續 60 秒，即視為系統校正。兩者都會在總覽 / 保護頁 / 選單列顯示橘色警告，寫入「系統校正」事件並發通知。
+2. **提示與自動恢復**：校正進行中想立刻停止充電，只能拔掉電源；校正期間即使接電也會維持 100%，macOS 不會放電回 80%。校正結束或拔電後，App 會自動重新套用原本的保護上限（事件「恢復上限」），接電時電池就會放電回 80%，並記錄「校正結束」。
+3. **主動安排**：提供「安排充滿（至 100%）」與可選的「每週校準充滿」，讓你在方便的時間先滿足校正條件，降低它在出門前突然發生的機率。
+4. **不假裝能控制**：App 不會嘗試繞過系統校正，也不保證校正一定不會發生。
+
+**與定時充滿的關係**：定時充滿只是把上限短暫設為 100%、充滿後立刻恢復，不會關閉或繞過 macOS 校正。它的「80% → 100%」估計需要完整的歷史充電段；每週校準充滿或系統校正造成的充滿，只要歷史中有連貫的 80% → 100% 充電段，同樣會成為學習樣本；停留在 80% 上限的期間會結束該段充電段，不會被誤算成 80% → 100% 的時間。
+
+更深入的實測與根因分析見 [專案狀態](STATUS.md) 的 M5.1 章節與 [為什麼之前裝的充電限制軟體會失效](COMPATIBILITY.md)。
+
+## 實測環境（目標機）
+
+- MacBook Air Mac15,12（Apple M3, 16GB）· macOS 27.2.1（Build 26B131）
+- 電池：bq40z651、148 循環、健康度約 90.6%
+
+## 相關文件
+
+- [README](../README.md)：產品介紹、下載安裝與使用前提醒
+- [變更紀錄](../CHANGELOG.md)
+- [設計說明](DESIGN.md)：Liquid Glass / 控制 / 自動化 / M4 打磨 / M5 定時充滿
+- [相容性說明](COMPATIBILITY.md)：為什麼舊的充電限制 App 會失效、macOS 校正實測
+- [可行性實測](FEASIBILITY.md)
+- [規劃書](PLAN.md)
+- [專案狀態](STATUS.md)：里程碑、驗收證據與已知限制
+- [名稱候選](NAMES.md)
+- [授權](../LICENSE)：MIT License
