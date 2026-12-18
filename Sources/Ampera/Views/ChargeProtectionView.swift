@@ -553,6 +553,7 @@ struct ChargeProtectionView: View {
         case "system_override_ended": return "電池校正結束"
         case "calibration_reminder": return "每週充滿提醒"
         case "calibration_auto": return "每週自動充滿"
+        case "charge_reminder": return "充電已達 80%"
         case "timed_charge_hold": return "定時充滿等待"
         case "timed_charge": return "定時充滿開始"
         case "timed_charge_complete": return "定時充滿完成"

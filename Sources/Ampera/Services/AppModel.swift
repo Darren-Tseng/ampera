@@ -33,6 +33,15 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// 充電到 80% 時彈出系統提醒（需同時開啟系統通知）。預設開啟，可在設定頁關閉。
+    @Published var charge80ReminderEnabled: Bool {
+        didSet {
+            defaults.set(charge80ReminderEnabled, forKey: Self.charge80ReminderKey)
+            if charge80ReminderEnabled {
+                Task { await notifications.requestAuthorizationIfNeeded() }
+            }
+        }
+    }
 
     let notifications = NotificationService()
     let loginItem: LoginItemService
@@ -48,11 +57,13 @@ final class AppModel: ObservableObject {
     private static let lastProtectionLimitKey = "lastProtectionLimit"
     private static let onboardingKey = "hasCompletedOnboarding"
     private static let lastFullChargeKey = "lastFullChargeAt"
+    private static let charge80ReminderKey = "charge80ReminderEnabled"
 
     private var lastManualLimitChangeAt: Date?
     private var lastScheduleStateKey: String?
     private var previousExternalConnected: Bool?
     private var previousChargeOverride: Bool?
+    private var chargeReminderDetector = ChargeReminderDetector()
     private var isEvaluatingAutomation = false
     private var overrideDetector = ChargeOverrideDetector()
     private var lastOverrideDetectorState: ChargeOverrideDetector.State = .inactive
@@ -66,6 +77,7 @@ final class AppModel: ObservableObject {
         loginItem = service
         lastProtectionLimit = (defaults.object(forKey: Self.lastProtectionLimitKey) as? Int) ?? 80
         notificationsEnabled = (defaults.object(forKey: NotificationService.enabledDefaultsKey) as? Bool) ?? true
+        charge80ReminderEnabled = (defaults.object(forKey: Self.charge80ReminderKey) as? Bool) ?? true
         showOnboarding = !defaults.bool(forKey: Self.onboardingKey)
         launchAtLogin = service.isEnabled
         loginItemState = service.state
@@ -100,6 +112,7 @@ final class AppModel: ObservableObject {
         loginItem = LoginItemService()
         lastProtectionLimit = 80
         notificationsEnabled = false
+        charge80ReminderEnabled = false
         showOnboarding = false
         launchAtLogin = false
         loginItemState = .unknown
@@ -551,6 +564,7 @@ final class AppModel: ObservableObject {
             defaults.set(limit, forKey: Self.lastProtectionLimitKey)
         }
         recordFullChargeIfNeeded(next)
+        recordChargeReminderIfNeeded(next)
     }
 
     private func recordFullChargeIfNeeded(_ snapshot: BatterySnapshot?) {
@@ -561,6 +575,25 @@ final class AppModel: ObservableObject {
         defaults.set(now.timeIntervalSince1970, forKey: Self.lastFullChargeKey)
         // 剛完成一次充滿：重新學習兩段充電時間。
         refreshChargeEstimate()
+    }
+
+    /// 電量首次充到 80% 時提醒：系統通知 + 頁內訊息 + 事件紀錄。
+    /// 偵測器不論設定是否開啟都持續更新，避免使用者剛好在 80% 才打開設定時被誤判為「剛充到」。
+    private func recordChargeReminderIfNeeded(_ snapshot: BatterySnapshot?) {
+        guard let snapshot else { return }
+        let reached = chargeReminderDetector.evaluate(percentage: snapshot.percentage,
+                                                       externalConnected: snapshot.externalConnected)
+        guard reached, notificationsEnabled, charge80ReminderEnabled else { return }
+        let threshold = ChargeReminderDetector.threshold
+        let message = "電池已充到 \(snapshot.percentage)%（提醒門檻 \(threshold)%）。"
+        store.insertChargeEvent(kind: "charge_reminder",
+                                fromLimit: nil,
+                                toLimit: nil,
+                                success: true,
+                                message: message)
+        events = store.recentChargeEvents()
+        showMessage(message, isError: false)
+        notifications.notify(title: "Ampera｜充電已達 \(threshold)%", body: message)
     }
 
     private func refreshChargeEstimate() {

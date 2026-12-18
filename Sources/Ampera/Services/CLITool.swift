@@ -182,6 +182,7 @@ enum CLITool {
         let chargeLearningPassed = chargeLearningCheck()
         let timedChargePassed = timedChargeCheck()
         let overrideDetectionPassed = overrideDetectionCheck()
+        let chargeReminderPassed = chargeReminderCheck()
 
         printJSON([
             "sqlite_check": sqlitePassed ? "passed" : "failed",
@@ -190,12 +191,38 @@ enum CLITool {
             "charge_learning_check": chargeLearningPassed ? "passed" : "failed",
             "timed_charge_check": timedChargePassed ? "passed" : "failed",
             "override_detection_check": overrideDetectionPassed ? "passed" : "failed",
+            "charge_reminder_check": chargeReminderPassed ? "passed" : "failed",
             "event_count": events.count,
             "event_kind": event?.kind ?? NSNull(),
             "event_from": event?.fromLimit ?? NSNull(),
             "event_to": event?.toLimit ?? NSNull()
         ])
-        exit(sqlitePassed && schedulePassed && calibrationPassed && chargeLearningPassed && timedChargePassed && overrideDetectionPassed ? 0 : 1)
+        exit(sqlitePassed && schedulePassed && calibrationPassed && chargeLearningPassed && timedChargePassed && overrideDetectionPassed && chargeReminderPassed ? 0 : 1)
+    }
+
+    /// 充電到 80% 提醒的狀態機檢查：只在跨越門檻且接著電源時觸發一次。
+    private static func chargeReminderCheck() -> Bool {
+        var detector = ChargeReminderDetector()
+        // 1) 啟動時已在門檻以上（即使接著電源）不補發。
+        guard detector.evaluate(percentage: 82, externalConnected: true) == false else { return false }
+        // 2) 仍在門檻以上時不觸發。
+        guard detector.evaluate(percentage: 83, externalConnected: true) == false else { return false }
+        // 3) 掉回門檻以下重新武裝，但低於門檻本身不觸發。
+        guard detector.evaluate(percentage: 79, externalConnected: true) == false else { return false }
+        // 4) 接著電源充到 80% → 觸發。
+        guard detector.evaluate(percentage: 80, externalConnected: true) else { return false }
+        // 5) 同一輪充電不重複觸發。
+        guard detector.evaluate(percentage: 81, externalConnected: true) == false else { return false }
+        // 6) 掉回 79% 後再次充到 80% → 下一個充電週期可再提醒。
+        guard detector.evaluate(percentage: 79, externalConnected: false) == false else { return false }
+        guard detector.evaluate(percentage: 80, externalConnected: true) else { return false }
+        // 7) 新啟動且已在 80%、或未接電源時不觸發。
+        var fresh = ChargeReminderDetector()
+        guard fresh.evaluate(percentage: 80, externalConnected: true) == false else { return false }
+        var unplugged = ChargeReminderDetector()
+        guard unplugged.evaluate(percentage: 79, externalConnected: false) == false else { return false }
+        guard unplugged.evaluate(percentage: 80, externalConnected: false) == false else { return false }
+        return true
     }
 
     /// 系統上限暫停／校正偵測（欄位型 + 行為型）的純邏輯檢查。

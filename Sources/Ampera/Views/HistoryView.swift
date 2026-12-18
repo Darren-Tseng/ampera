@@ -279,6 +279,7 @@ struct HistoryView: View {
         case "set_limit": return ("slider.horizontal.3", .blue)
         case "system_override": return ("exclamationmark.triangle.fill", .orange)
         case "system_override_ended": return ("checkmark.shield", .green)
+        case "charge_reminder": return ("bell.badge.fill", .green)
         default: return ("circle.fill", .secondary)
         }
     }

@@ -124,6 +124,21 @@ struct SettingsView: View {
                 }
             }
             .toggleStyle(.switch)
+
+            Divider().opacity(0.4)
+
+            Toggle(isOn: $model.charge80ReminderEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("充電到 80% 時彈出提醒")
+                    Text(model.notificationsEnabled
+                         ? "接上電源充到 80% 時發送系統通知；每次充電只提醒一次，掉回 80% 以下後重新計算"
+                         : "需先開啟上方的系統通知")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .disabled(!model.notificationsEnabled)
         }
     }
 
