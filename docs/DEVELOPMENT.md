@@ -20,7 +20,7 @@ open build/Ampera.app
 ### 打包 DMG
 
 ```bash
-bash scripts/make-dmg.sh      # 產生 build/Ampera-0.5.2.dmg
+bash scripts/make-dmg.sh      # 產生 build/Ampera-0.5.3.dmg
 ```
 
 安裝時把 Ampera 拖到 /Applications。**「登入時自動啟動」需要 App 位於 /Applications 且簽章有效**；直接從 build 目錄執行時，系統可能拒絕註冊登入項目。
@@ -43,7 +43,7 @@ bash scripts/make-icon.sh      # 產生 Resources/AppIcon.icns
 .build/release/Ampera --set-limit 80    # 設定上限（會先驗證再回讀；會改變系統設定）
 .build/release/Ampera --temporarily-disable  # 暫時解除上限
 .build/release/Ampera --restore-limit   # 回復 100%
-.build/release/Ampera --self-check      # SQLite + 排程 + 每週充滿 + 充電學習 + 定時充滿邏輯自我檢查（不碰系統設定）
+.build/release/Ampera --self-check      # SQLite + 排程 + 每週充滿 + 充電學習 + 定時充滿 + 充電提醒邏輯自我檢查（不碰系統設定）
 .build/release/Ampera --charge-estimate # 依近 60 天歷史資料輸出兩段充電時間估計 JSON（唯讀）
 .build/release/Ampera --export-demo DIR # 用預覽資料輸出 CSV / JSON / PDF 範例
 .build/release/Ampera --render-preview DIR   # 離屏渲染各頁 PNG（開發用）
@@ -69,7 +69,7 @@ bash scripts/make-icon.sh      # 產生 Resources/AppIcon.icns
 - 排程、出發前充滿、每週校準充滿、定時充滿由 App 端邏輯控制；App 未執行時不會觸發切換或解除上限（系統保留最後設定）。
 - 登入時啟動使用 SMAppService.mainApp；需要 App 在 /Applications 且簽章有效。
 
-### 目前實作細節（M5 / 0.5.2）
+### 目前實作細節（M5 / 0.5.3）
 
 - **選單列**：原生 AppKit 實作（`NSStatusItem` + `NSMenu`）；電量圖示與百分比、快速設定上限、暫時解除、恢復上限、回復 100%、出發前充滿、定時充滿；校正進行中會顯示警告。
 - **總覽**：Liquid Glass 主面板、六張即時資料卡、充電上限摘要、校正警告、轉接器資訊。

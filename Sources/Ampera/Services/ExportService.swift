@@ -350,7 +350,7 @@ struct ReportDocument: View {
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
             Spacer()
-            Text("Ampera 0.5.2")
+            Text("Ampera 0.5.3")
                 .font(.system(size: 8))
                 .foregroundStyle(Color.black.opacity(0.5))
         }

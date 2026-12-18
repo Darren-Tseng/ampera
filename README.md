@@ -14,7 +14,7 @@
 <p align="center">
   <b>保護 Mac 電池：設定充電上限、需要時再充滿，並一眼掌握健康度、溫度、功率與充電紀錄。</b><br>
   <a href="https://github.com/Darren-Tseng/ampera/releases/latest"><b>下載最新版 DMG</b></a> · <a href="CHANGELOG.md">變更紀錄</a><br>
-  <sub>最新版本 0.5.2（Build 8）· macOS 14+ · MIT 授權</sub>
+  <sub>最新版本 0.5.3（Build 9）· macOS 14+ · MIT 授權</sub>
 </p>
 
 ## 這是什麼
@@ -62,7 +62,7 @@ Ampera 是常駐 macOS 選單列的原生 App，把「保護電池」與「看�
 
 ## 下載與安裝
 
-1. 前往 [GitHub Releases](https://github.com/Darren-Tseng/ampera/releases/latest) 下載最新的 `Ampera-0.5.2.dmg`。
+1. 前往 [GitHub Releases](https://github.com/Darren-Tseng/ampera/releases/latest) 下載最新的 `Ampera-0.5.3.dmg`。
 2. 開啟 DMG，把 **Ampera** 拖到 **Applications**。
 3. 從「應用程式」開啟 Ampera；首次啟動會引導你設定初始充電上限與登入時自動啟動。
 
@@ -115,7 +115,7 @@ bash scripts/build-app.sh
 open build/Ampera.app
 ```
 
-- 打包 DMG：`bash scripts/make-dmg.sh` → `build/Ampera-0.5.2.dmg`
+- 打包 DMG：`bash scripts/make-dmg.sh` → `build/Ampera-0.5.3.dmg`
 - 產生 App Icon：`bash scripts/make-icon.sh` → `Resources/AppIcon.icns`
 - 指令列查詢：`.build/release/Ampera --dump`（唯讀電池即時資料 JSON）；其他旗標與除錯指令見[技術與開發指南](docs/DEVELOPMENT.md)。
 

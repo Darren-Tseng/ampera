@@ -8,11 +8,11 @@ struct SettingsView: View {
     @State private var showReleaseConfirm = false
 
     private var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.3"
     }
 
     private var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "9"
     }
 
     private var dataURL: URL {

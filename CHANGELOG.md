@@ -2,9 +2,10 @@
 
 Ampera 各版本的新功能與修正。最新版本與安裝檔請見 [GitHub Releases](https://github.com/Darren-Tseng/ampera/releases/latest)。
 
-## 未發布
+## 0.5.3（Build 9）· 2026-12-18
 
 - 新增「充電到 80% 時彈出提醒」設定（設定 → 通知，預設開啟）：接上電源首次充到 80% 時發送系統通知、頁內訊息並記錄事件；每次充電只提醒一次，掉回 80% 以下後重新計算。
+- 對外釋出 `Ampera-0.5.3.dmg`（GitHub Releases）。
 
 ## 0.5.2（Build 8）· 2026-12-17
 

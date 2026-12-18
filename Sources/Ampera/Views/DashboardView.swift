@@ -559,7 +559,7 @@ struct AboutView: View {
                 header
 
                 aboutCard(title: "這個版本", systemImage: "sparkles") {
-                    InfoRow(label: "版本", value: "0.5.2（M5：定時充滿 / 充電時間學習；校正偵測與選單列修正）")
+                    InfoRow(label: "版本", value: "0.5.3（M5：充電到 80% 提醒、定時充滿 / 充電時間學習；校正偵測與選單列修正）")
                     InfoRow(label: "狀態", value: "自動化、定時充滿、歷史趨勢與每週充滿已啟用")
                     InfoRow(label: "建置", value: "SwiftPM · 原生 SwiftUI")
                 }

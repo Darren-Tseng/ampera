@@ -1,6 +1,6 @@
 # 專案狀態
 
-> 更新：2026-12-17（0.5.2 Build 8：選單列改用原生 AppKit 修正子選單閃退、加入 MIT 授權並公開發布；0.5.1 為電池校正 mitigation 偵測修正；0.5.0 為 M5 定時充滿與充電時間學習）
+> 更新：2026-12-18（0.5.3 Build 9：新增「充電到 80% 時彈出提醒」設定；0.5.2 為選單列原生 AppKit 修正、MIT 授權與首個公開發布；0.5.1 為電池校正 mitigation 偵測修正；0.5.0 為 M5 定時充滿與充電時間學習）
 
 ## 已定案
 
@@ -123,6 +123,22 @@
 - `bash scripts/make-dmg.sh` exit 0；`build/Ampera-0.5.2.dmg` 1,688,775 bytes，SHA-256 `9486bb2fcc02754b169d5162cf17c632917c8ed804848ee7e0cc5755a522084a`；已上傳為 GitHub Release 附件。
 - 限制：未由自動化實際移動滑鼠進行 hover／點擊實測；原生 NSMenu 的展開由 macOS 管理，程式結構已確保展開期間不再重建選單。
 
+### M5.3 充電到 80% 提醒（2026-12-18，0.5.3 / Build 9）
+
+**功能**：
+- `Models/ChargeReminder.swift`：新增 `ChargeReminderDetector` 狀態機，只在「低於 80% → 充到 80% 以上且接著電源」時觸發一次；啟動時已在 80% 以上不補發，掉回 80% 以下才重新武裝；以接電判斷，涵蓋上限設在 80% 時到達門檻即停止充電的情況。
+- `Services/AppModel.swift`：新增 `charge80ReminderEnabled`（`UserDefaults` 鍵 `charge80ReminderEnabled`，預設開啟），每次讀取 snapshot 更新偵測器；條件成立且系統通知與提醒開關都開啟時，發送系統通知、頁內訊息，寫入 `charge_reminder` 事件，並在開啟設定時請求通知權限。
+- `Views/SettingsView.swift`：「設定 → 通知」新增「充電到 80% 時彈出提醒」開關；系統通知關閉時停用並提示需先開啟上方通知。
+- `HistoryStore.swift`、`ChargeProtectionView.swift`、`HistoryView.swift`：事件標題、時間軸文字與圖示支援 `charge_reminder`。
+- 版本更新為 0.5.3（Build 9），關於頁、設定頁與 PDF 匯出版本同步更新；README、CHANGELOG、DEVELOPMENT、PLAN 更新。
+
+**驗證**：
+- `bash scripts/build-app.sh` exit 0；bundle 版本 0.5.3（Build 9），`codesign --verify --deep --strict` 通過。
+- `--self-check` exit 0：新增 `charge_reminder_check: passed`，其餘 sqlite / schedule / calibration / charge_learning / timed_charge / override_detection 全部 passed。
+- 設定頁 `--render-preview` 離屏渲染確認新開關排版正常。
+- `bash scripts/make-dmg.sh` exit 0；`build/Ampera-0.5.3.dmg` 1,688,367 bytes，SHA-256 `9da97e8efa59caad50cb09bf6a6df6db17f81c35f2fac2036298ec69fe2a5e88`；`hdiutil verify` 通過；Release 附件為 `Ampera-0.5.3.dmg`。
+- 限制：未實機等待電池實際充到 80% 觀察系統通知；通知權限需使用者授權，且 ad-hoc 簽章 App 的通知行為可能因系統版本而異，失敗時仍有頁內訊息與事件紀錄。
+
 ## 目前未做
 
 - 低於 80% 的自訂上限（需 SMC，本機 SIP enabled 下不可行）。
@@ -150,6 +166,7 @@
 - 時間不足時定時充滿會晚於目標時間；目標後最多寬限 20 分鐘。
 - 電池已滿 100%、MCL 不支援或已有其他充滿（出發前充滿／每週自動充滿／定時充滿）進行中時，無法排程定時充滿。
 - 系統通知需使用者授權；未授權時 App 仍會顯示頁內提示。
+- 充電到 80% 提醒預設開啟，需系統通知未關閉且使用者授權通知；App 啟動時已在 80% 以上不補發，掉回 80% 以下後下一次充電才會再提醒。
 - 私有 API 可能在系統更新後失效；程式已做能力偵測與唯讀降級。
 - 舊的充電限制軟體（AlDente 1.40.3）helper 未執行；建議之後移除或停用，避免搶設定。
 - 常駐 UI 每秒輪詢（含 SMC），約 0.5–3% CPU；在意耗電可再調整為視窗隱藏時降頻。
